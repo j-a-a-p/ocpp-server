@@ -64,9 +64,10 @@ describe("getPowerLogAnalytics", () => {
 
 describe("chargingCostService", () => {
   it("lists the prices", async () => {
-    mockFetch({ "GET /charging-costs/": json([{ id: 1, kwh_price: 0.3, end_date: null, created: "2026-01-01T00:00:00" }]) });
+    const price = { id: 1, price_type: "normaal", total_price_eur_kwh: 0.3, energy_tax_eur_kwh: 0, vat_percent: 21, vat_eur_kwh: 0.0521, net_price_eur_kwh: 0.2479, end_date: null, created: "2026-01-01T00:00:00" };
+    mockFetch({ "GET /charging-costs/": json([price]) });
 
-    expect(await chargingCostService.getAllChargingCosts()).toHaveLength(1);
+    expect(await chargingCostService.getAllChargingCosts()).toEqual([price]);
   });
 
   it("reads the active price", async () => {
@@ -76,7 +77,7 @@ describe("chargingCostService", () => {
   });
 
   it("creates a price", async () => {
-    const fetchMock = mockFetch({ "POST /charging-costs/": json({ id: 2, kwh_price: 0.45 }) });
+    const fetchMock = mockFetch({ "POST /charging-costs/": json([{ id: 2, price_type: "normaal", total_price_eur_kwh: 0.45 }]) });
 
     await chargingCostService.createChargingCost({ kwh_price: 0.45, kwh_price_dal: 0.44, start_date: "2026-12-01" });
 
@@ -84,6 +85,19 @@ describe("chargingCostService", () => {
       method: "POST",
       credentials: "include",
       body: JSON.stringify({ kwh_price: 0.45, kwh_price_dal: 0.44, start_date: "2026-12-01" }),
+    });
+  });
+
+  it("sends the energy tax and the VAT of the price", async () => {
+    const fetchMock = mockFetch({ "POST /charging-costs/": json([]) });
+
+    await chargingCostService.createChargingCost({ kwh_price: 0.45, start_date: "2026-12-01", energy_tax_eur_kwh: 0.1, vat_percent: 21 });
+
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      kwh_price: 0.45,
+      start_date: "2026-12-01",
+      energy_tax_eur_kwh: 0.1,
+      vat_percent: 21,
     });
   });
 

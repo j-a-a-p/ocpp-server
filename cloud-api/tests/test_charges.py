@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 
 from crud import calculate_power_log_costs
-from models import ChargingCost, PowerLog
+from models import PowerLog
 
 # The migrations start with a price of 0.30 per kWh (normaal) and 0.29 (dal: weekend and 21:00-07:00 Dutch time).
 DEFAULT_PRICE = 0.30
@@ -222,10 +222,9 @@ class TestCostCalculation:
     def test_no_logs(self, db):
         assert calculate_power_log_costs(db, []) == []
 
-    def test_a_price_that_has_ended_does_not_apply_after_its_end_date(self, db):
-        db.query(ChargingCost).delete()
-        db.add(ChargingCost(kwh_price=0.20, end_date=datetime(2026, 11, 10).date(), created=datetime(2026, 1, 1)))
-        db.commit()
+    def test_a_price_that_has_ended_does_not_apply_after_its_end_date(self, db, tariffs):
+        tariffs.clear()
+        tariffs.add(0.20, end_date=datetime(2026, 11, 10).date())
 
         before = calculate_power_log_costs(db, self.logs(1.0, day=datetime(2026, 11, 5, 12, 0)))
         after = calculate_power_log_costs(db, self.logs(1.0, day=datetime(2026, 11, 20, 12, 0)))
@@ -233,22 +232,20 @@ class TestCostCalculation:
         assert (before[0].kwh_rate, round(before[0].delta_power_cost, 4)) == (0.20, 0.20)
         assert (after[0].kwh_rate, after[0].delta_power_cost) == (0.0, 0.0)
 
-    def test_the_newest_price_applies_to_earlier_charges_too(self, db):
+    def test_the_newest_price_applies_to_earlier_charges_too(self, db, tariffs):
         # Known limitation: prices have an end date but no start date, and the price without an end
         # date is also found for days before it was introduced. After a price change, old charges are
         # shown at the new price. Change this test together with the fix.
-        db.query(ChargingCost).delete()
-        db.add(ChargingCost(kwh_price=0.20, end_date=datetime(2026, 11, 10).date(), created=datetime(2026, 1, 1)))
-        db.add(ChargingCost(kwh_price=0.50, end_date=None, created=datetime(2026, 11, 10)))
-        db.commit()
+        tariffs.clear()
+        tariffs.add(0.20, end_date=datetime(2026, 11, 10).date())
+        tariffs.add(0.50, end_date=None, created=datetime(2026, 11, 10))
 
         old_charge = calculate_power_log_costs(db, self.logs(1.0, day=datetime(2026, 11, 5, 12, 0)))
 
         assert old_charge[0].kwh_rate == 0.50
 
-    def test_no_price_known_means_no_cost(self, db):
-        db.query(ChargingCost).delete()
-        db.commit()
+    def test_no_price_known_means_no_cost(self, db, tariffs):
+        tariffs.clear()
 
         logs = calculate_power_log_costs(db, self.logs(3.0))
 

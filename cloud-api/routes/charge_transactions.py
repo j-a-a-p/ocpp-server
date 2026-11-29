@@ -7,13 +7,13 @@ from models import ChargeTransaction, Card, Household, PowerLog, Resident
 from dependencies import get_db_dependency, get_authenticated_active_resident, require_manager
 from security import verify_api_key
 
-from crud import ChargingCostLookup, calculate_power_log_costs, total_power_log_cost
+from crud import TariffPriceLookup, calculate_power_log_costs, total_power_log_cost
 
 router = APIRouter(prefix="/charge-transactions", tags=["charge-transactions"])
 
 
 def _add_costs(db: Session, transactions: list) -> None:
-    prices = ChargingCostLookup(db)
+    prices = TariffPriceLookup(db)
     for transaction in transactions:
         if transaction.power_logs:
             calculate_power_log_costs(db, transaction.power_logs, prices)
@@ -142,7 +142,7 @@ def get_all_charge_transactions(
     for log in db.query(PowerLog.id, PowerLog.charge_transaction_id, PowerLog.created, PowerLog.energy_kwh):
         logs_by_transaction[log.charge_transaction_id].append(log)
 
-    prices = ChargingCostLookup(db)
+    prices = TariffPriceLookup(db)
     result = []
     for transaction, card_name, resident in rows:
         logs = logs_by_transaction.get(transaction.id, [])

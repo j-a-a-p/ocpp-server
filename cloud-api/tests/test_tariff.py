@@ -7,9 +7,9 @@ from datetime import datetime
 
 import pytest
 
-from crud import calculate_power_log_costs
-from models import ChargingCost, PowerLog
-from tariff import DAL, NORMAAL, tariff_at
+from crud import TariffPriceLookup, calculate_power_log_costs
+from models import PowerLog
+from tariff import DAL, NORMAAL, tariff_at, to_local
 
 # Winter time (UTC+1): Monday 2026-11-02 until Sunday 2026-11-08.
 # Summer time (UTC+2): Monday 2026-06-01.
@@ -57,16 +57,26 @@ class TestWhichTariffApplies:
 
 
 class TestPriceOfAMoment:
-    def test_normaal_and_dal_have_their_own_price(self):
-        cost = ChargingCost(kwh_price=0.30, kwh_price_dal=0.29)
+    def test_normaal_and_dal_have_their_own_price(self, db):
+        prices = TariffPriceLookup(db)
 
-        assert float(cost.price_at(datetime(2026, 11, 2, 12, 0))) == 0.30
-        assert float(cost.price_at(datetime(2026, 11, 7, 12, 0))) == 0.29
+        assert prices.rate_at(to_local(datetime(2026, 11, 2, 12, 0))) == 0.30
+        assert prices.rate_at(to_local(datetime(2026, 11, 7, 12, 0))) == 0.29
 
-    def test_a_price_without_dal_is_the_same_all_day(self):
-        cost = ChargingCost(kwh_price=0.30, kwh_price_dal=None)
+    def test_a_price_without_dal_is_the_same_all_day(self, db, tariffs):
+        tariffs.clear()
+        tariffs.add(0.30, dal=None)
 
-        assert float(cost.price_at(datetime(2026, 11, 7, 12, 0))) == 0.30
+        assert TariffPriceLookup(db).rate_at(to_local(datetime(2026, 11, 7, 12, 0))) == 0.30
+
+    def test_the_price_is_the_total_including_energy_tax_and_vat(self, db, tariffs):
+        tariffs.clear()
+        tariffs.add(0.40, dal=0.35, energy_tax=0.10, vat_percent=21)
+
+        prices = TariffPriceLookup(db)
+
+        assert prices.rate_at(to_local(datetime(2026, 11, 2, 12, 0))) == 0.40
+        assert prices.rate_at(to_local(datetime(2026, 11, 7, 12, 0))) == 0.35
 
 
 class TestCostsOfCharges:
@@ -104,10 +114,9 @@ class TestCostsOfCharges:
         assert [log.kwh_rate for log in logs] == [0.30, 0.29, 0.29]
         assert [round(log.delta_power_cost, 4) for log in logs] == [0.30, 0.29, 0.29]
 
-    def test_an_old_price_without_dal_stays_the_same_all_day(self, db):
-        db.query(ChargingCost).delete()
-        db.add(ChargingCost(kwh_price=0.20, kwh_price_dal=None, end_date=None, created=datetime(2026, 1, 1)))
-        db.commit()
+    def test_an_old_price_without_dal_stays_the_same_all_day(self, db, tariffs):
+        tariffs.clear()
+        tariffs.add(0.20, dal=None)
 
         weekend = calculate_power_log_costs(db, self.logs(datetime(2026, 11, 7, 12, 0), 1.0))
 

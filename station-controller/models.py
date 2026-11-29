@@ -93,3 +93,11 @@ class StationConnection(Base):
     connected_at = Column(DateTime, nullable=False, server_default=func.now())
     last_seen_at = Column(DateTime, nullable=False, server_default=func.now())
     disconnected_at = Column(DateTime, nullable=True)
+
+class StationMaxPower(Base):
+    """The maximum charging power of a station in kW. Written when the station connects."""
+    __tablename__ = "station_max_power"
+
+    station_id = Column(String, primary_key=True)
+    max_power_kw = Column(Float, nullable=False)
+    reported_at = Column(DateTime, nullable=False, server_default=func.now())

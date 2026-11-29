@@ -1,8 +1,9 @@
-from sqlalchemy import Boolean, Column, Integer, String, ForeignKey, DateTime, Enum, Float, Date, Numeric, literal
+from sqlalchemy import Boolean, Column, Integer, String, ForeignKey, DateTime, Enum, Float, Date, literal
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from database import Base
-from tariff import DAL, local_today, tariff_at
+from pricing import net_price_eur_kwh, vat_eur_kwh
+from tariff import local_today
 from datetime import datetime, date
 import enum
 import re
@@ -280,38 +281,95 @@ class StationConnection(Base):
     last_seen_at = Column(DateTime, nullable=False, server_default=func.now())
     disconnected_at = Column(DateTime, nullable=True)
 
-class ChargingCost(Base):
-    __tablename__ = "charging_costs"
+class PriceType(str, enum.Enum):
+    """The tariffs: a price per kWh for the time of day."""
+    NORMAAL = "normaal"  # weekdays from 07:00 to 21:00 Dutch time
+    DAL = "dal"  # the weekend and from 21:00 to 07:00
+
+
+TARIFF_TYPES = (PriceType.NORMAAL.value, PriceType.DAL.value)
+
+
+class Price(Base):
+    """A tariff per kWh (normaal or dal), with the total including energy tax and VAT and the two taxes in it.
+    The net price (excluding both) is calculated, see pricing.py.
+
+    A tariff has an end_date: the one without an end date is the current one. Tariffs change about once a year.
+    """
+    __tablename__ = "prices"
 
     id = Column(Integer, primary_key=True, index=True)
-    kwh_price = Column(Numeric(10, 4), nullable=False)  # tariff "normaal"
-    kwh_price_dal = Column(Numeric(10, 4), nullable=True)  # tariff "dal"; empty means the same as normaal
+    price_type = Column(String, nullable=False)
     end_date = Column(Date, nullable=True)
+    total_price_eur_kwh = Column(Float, nullable=False)
+    energy_tax_eur_kwh = Column(Float, nullable=False, default=0, server_default="0")
+    vat_percent = Column(Float, nullable=False, default=21, server_default="21")
     created = Column(DateTime(timezone=True), server_default=func.now())
 
-    def price_for_tariff(self, tariff):
-        if tariff == DAL and self.kwh_price_dal is not None:
-            return self.kwh_price_dal
-        return self.kwh_price
+    @property
+    def net_price_eur_kwh(self) -> float:
+        """The price excluding energy tax and VAT."""
+        return net_price_eur_kwh(self.total_price_eur_kwh, self.energy_tax_eur_kwh, self.vat_percent)
 
-    def price_at(self, moment):
-        """The price per kWh at a moment in time (a datetime; without timezone means UTC)."""
-        return self.price_for_tariff(tariff_at(moment))
+    @property
+    def vat_eur_kwh(self) -> float:
+        """The VAT in the total price."""
+        return vat_eur_kwh(self.total_price_eur_kwh, self.vat_percent)
 
     @classmethod
-    def get_active_cost(cls, db_session):
-        """Get the currently active charging cost (no end_date or future end_date)"""
+    def active_tariffs(cls, db_session, price_type):
+        """The tariffs of a type that are not ended yet, oldest first: the first one is in force now, a later one
+        has been announced with a start date in the future."""
         today = date.today()
         return db_session.query(cls).filter(
-            (cls.end_date.is_(None)) | (cls.end_date > today)
-        ).first()
+            cls.price_type == price_type,
+            (cls.end_date.is_(None)) | (cls.end_date > today),
+        ).order_by(cls.id).all()
 
     @classmethod
-    def deactivate_current_cost(cls, db_session, end_date):
-        """Deactivate the current active cost by setting its end_date"""
-        active_cost = cls.get_active_cost(db_session)
-        if active_cost:
-            active_cost.end_date = end_date
-            db_session.commit()
-            return active_cost
-        return None
+    def get_active_tariff(cls, db_session, price_type):
+        """The tariff of the type that is in force now (no end_date or a future end_date)."""
+        active = cls.active_tariffs(db_session, price_type)
+        return active[0] if active else None
+
+
+class DayAheadPrice(Base):
+    """The day-ahead market price of one 15-minute period of the Dutch bidding zone, in EUR/MWh: the precise log as
+    published. starts_at is the UTC start of the period, stored without timezone like the other tables.
+    Nothing is added to it here; the energy price settings give the price per kWh, see EnergyPriceVersion."""
+    __tablename__ = "day_ahead_prices"
+
+    id = Column(Integer, primary_key=True, index=True)
+    starts_at = Column(DateTime, nullable=False, unique=True)
+    price_eur_mwh = Column(Float, nullable=False)
+    fetched_at = Column(DateTime, nullable=False, server_default=func.now())
+
+
+class EnergyPriceVersion(Base):
+    """One version of the energy price settings. It applies from valid_from (UTC, the start of a 15 minute period)
+    until the next version, so every day-ahead period is priced with the settings that applied when it started.
+
+    price_type is what is used for charging: the normaal and dal tariffs ('normaal_dal') or the day-ahead market
+    price per 15 minutes ('day_ahead_15min'). The markup, energy tax and VAT are what is added to the day-ahead
+    market price; the markup and the energy tax are per kWh and exclude VAT, vat_percent is applied over both.
+    """
+    __tablename__ = "energy_price_versions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    valid_from = Column(DateTime, nullable=False, unique=True)
+    price_type = Column(String, nullable=False, default="normaal_dal", server_default="normaal_dal")
+    energy_target_kwh = Column(Float, nullable=False, default=0, server_default="0")
+    deadline_time = Column(String, nullable=False, default="07:00", server_default="07:00")  # local time, HH:MM
+    markup_eur_kwh = Column(Float, nullable=False, default=0, server_default="0")
+    energy_tax_eur_kwh = Column(Float, nullable=False, default=0, server_default="0")
+    vat_percent = Column(Float, nullable=False, default=21, server_default="21")
+    created = Column(DateTime, nullable=False, server_default=func.now())
+
+
+class StationMaxPower(Base):
+    """The maximum charging power of a station in kW, as the station controller reports it when it connects."""
+    __tablename__ = "station_max_power"
+
+    station_id = Column(String, primary_key=True)
+    max_power_kw = Column(Float, nullable=False)
+    reported_at = Column(DateTime, nullable=False, server_default=func.now())

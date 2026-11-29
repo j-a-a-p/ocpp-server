@@ -12,6 +12,7 @@ from transaction_service import TransactionService
 from refused_card_service import RefusedCardService
 from charging_profile import ChargingProfileManager
 from station_connection_service import StationConnectionService
+from station_max_power_service import StationMaxPowerService, max_power_kw
 
 # Meter values can arrive every few seconds. The database only needs to know that the station is
 # still there, so it hears about that at most this often (heartbeats come every 30 seconds).
@@ -78,6 +79,9 @@ class ChargePoint(BaseChargePoint):
                 StationConnectionService.rename(self.connection_id, new_id)
         self.station_is_seen()
         
+        # The cloud API plans the charging with this power (the day-ahead strategy).
+        StationMaxPowerService.report(self.id, max_power_kw(self.max_power_limit))
+
         logging.info(f"BootNotification received from {self.id}: {charging_station}, Reason: {reason}")
 
         # Start dynamic load simulation when charging station boots

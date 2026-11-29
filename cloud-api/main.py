@@ -1,8 +1,12 @@
+import asyncio
 import os
 import subprocess
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from routes import residents, households, locations, cards, auth, charge_transactions, power_logs, charging_costs, charging_profiles, stations
+from routes import day_ahead as day_ahead_routes
+from day_ahead import run_daily_retrieval
 
 def run_flyway():
     """Run Flyway migrations before starting the app."""
@@ -16,7 +20,17 @@ def run_flyway():
 # Run Flyway before starting FastAPI
 run_flyway()
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Runs the daily retrieval of the day-ahead prices while the API runs. DAY_AHEAD_RETRIEVAL=0 turns it off."""
+    retrieval = None
+    if os.environ.get("DAY_AHEAD_RETRIEVAL", "1") != "0":
+        retrieval = asyncio.create_task(run_daily_retrieval())
+    yield
+    if retrieval is not None:
+        retrieval.cancel()
+
+app = FastAPI(lifespan=lifespan)
 app.include_router(residents.router)
 app.include_router(households.router)
 app.include_router(locations.router)
@@ -26,6 +40,7 @@ app.include_router(charge_transactions.router)
 app.include_router(power_logs.router)
 app.include_router(stations.router)
 app.include_router(charging_costs.router)
+app.include_router(day_ahead_routes.router)
 app.include_router(charging_profiles.router, prefix="/charging-profiles", tags=["charging-profiles"])
 app.add_middleware(
     CORSMiddleware,

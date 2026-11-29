@@ -5,6 +5,12 @@ import Dashboard from "./Dashboard";
 import { json, mockFetch } from "./test/mockFetch";
 import { renderWithProviders } from "./test/render";
 
+// The charts need a canvas, which jsdom does not have.
+vi.mock("@ant-design/charts", () => ({
+  Line: () => <div data-testid="price-chart" />,
+  Column: () => <div data-testid="power-chart" />,
+}));
+
 const charges = [
   { id: 3, station_id: "CP1", rfid: "A", created: "2026-11-20T09:00:00", final_energy_kwh: 4, resident_name: "Anna", total_cost: 1.2 },
   { id: 2, station_id: "CP1", rfid: "A", created: "2026-11-15T10:30:00", final_energy_kwh: 12, resident_name: "Bob", total_cost: 1.5 + 2.1 },
@@ -34,11 +40,17 @@ const householdSummary = {
   ],
 };
 
+const noDayAheadPrices = {
+  price_type: "normaal_dal", window_start: "2026-11-29T12:00:00", window_end: "2026-11-30T12:00:00", deadline: null, prices_until: null,
+  target_kwh: 0, planned_kwh: null, feasible: null, max_power_kw: null, periods: [],
+};
+
 const stack = (routes: Parameters<typeof mockFetch>[0] = {}) =>
   mockFetch({
     "GET /charge-transactions/all": json(charges),
     "GET /meter_values.json": new Response("", { status: 404 }),
     "GET /households/summary": json(householdSummary),
+    "GET /day-ahead-prices/next-24h": json(noDayAheadPrices),
     ...routes,
   });
 

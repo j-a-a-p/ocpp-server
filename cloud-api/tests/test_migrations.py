@@ -2,6 +2,8 @@
 import re
 import sqlite3
 
+import pytest
+
 from conftest import MIGRATIONS, migration_files
 
 
@@ -181,3 +183,130 @@ def test_v11_leaves_sessions_without_power_logs_alone(tmp_path):
     connection.executescript((MIGRATIONS / "V11__recalculate_final_energy.sql").read_text())
 
     assert totals(connection) == {1: None, 2: 0}
+
+
+def test_v22_gives_the_price_strategy_its_defaults_and_refuses_unknown_strategies(tmp_path):
+    import pytest
+
+    connection = database_before(tmp_path, 22)
+    connection.executescript((MIGRATIONS / "V22__add_day_ahead_prices.sql").read_text())
+
+    assert connection.execute(
+        "SELECT strategy, energy_target_kwh, deadline_time, vat_percent FROM price_strategy"
+    ).fetchall() == [("fixed_tariff", 0, "07:00", 21)]
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("UPDATE price_strategy SET strategy = 'cheapest'")
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO price_strategy (id) VALUES (2)")
+
+
+def test_v23_turns_every_charging_cost_into_a_normaal_and_a_dal_price(tmp_path):
+    connection = database_before(tmp_path, 23)
+    connection.execute("DELETE FROM charging_costs")
+    connection.executemany(
+        "INSERT INTO charging_costs (kwh_price, kwh_price_dal, end_date, created) VALUES (?, ?, ?, ?)",
+        [
+            (0.20, None, "2026-03-31", "2026-01-01 00:00:00"),  # from before dal existed: the same all day
+            (0.30, 0.29, None, "2026-04-01 00:00:00"),
+        ],
+    )
+
+    connection.executescript((MIGRATIONS / "V23__add_prices.sql").read_text())
+
+    assert connection.execute(
+        "SELECT price_type, total_price_eur_kwh, end_date, created, energy_tax_eur_kwh, vat_percent "
+        "FROM prices ORDER BY price_type, created"
+    ).fetchall() == [
+        ("dal", 0.29, None, "2026-04-01 00:00:00", 0, 21),
+        ("normaal", 0.20, "2026-03-31", "2026-01-01 00:00:00", 0, 21),
+        ("normaal", 0.30, None, "2026-04-01 00:00:00", 0, 21),
+    ]
+
+
+def test_v23_keeps_the_day_ahead_log_exactly_as_it_is(tmp_path):
+    connection = database_before(tmp_path, 23)
+    connection.executemany(
+        "INSERT INTO day_ahead_prices (starts_at, price_eur_mwh, fetched_at) VALUES (?, ?, ?)",
+        [("2026-11-29 12:00:00", 150.0, "2026-11-28 13:00:00"), ("2026-11-29 12:15:00", -20.0, "2026-11-28 13:00:00")],
+    )
+
+    connection.executescript((MIGRATIONS / "V23__add_prices.sql").read_text())
+
+    assert connection.execute("SELECT starts_at, price_eur_mwh, fetched_at FROM day_ahead_prices ORDER BY starts_at").fetchall() == [
+        ("2026-11-29 12:00:00", 150.0, "2026-11-28 13:00:00"),
+        ("2026-11-29 12:15:00", -20.0, "2026-11-28 13:00:00"),
+    ]
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO day_ahead_prices (starts_at, price_eur_mwh) VALUES ('2026-11-29 12:00:00', 1)")
+
+
+def test_v23_turns_the_price_strategy_into_the_energy_price_without_grid_fee_and_fixed_cost(tmp_path):
+    connection = database_before(tmp_path, 23)
+    connection.execute(
+        "UPDATE price_strategy SET strategy = 'day_ahead', markup_eur_kwh = 0.02, energy_tax_eur_kwh = 0.10,"
+        " grid_fee_eur_kwh = 0.05, fixed_monthly_eur = 3.5, energy_target_kwh = 30, deadline_time = '06:30', vat_percent = 9"
+    )
+
+    connection.executescript((MIGRATIONS / "V23__add_prices.sql").read_text())
+
+    assert connection.execute(
+        "SELECT id, price_type, energy_target_kwh, deadline_time, markup_eur_kwh, energy_tax_eur_kwh, vat_percent FROM energy_price"
+    ).fetchall() == [(1, "day_ahead_15min", 30, "06:30", 0.02, 0.10, 9)]
+    columns = [row[1] for row in connection.execute("PRAGMA table_info(energy_price)")]
+    assert "grid_fee_eur_kwh" not in columns
+    assert "fixed_monthly_eur" not in columns
+
+
+def test_v23_keeps_the_fixed_tariff_as_normaal_dal_and_drops_the_old_tables(tmp_path):
+    connection = database_before(tmp_path, 23)
+
+    connection.executescript((MIGRATIONS / "V23__add_prices.sql").read_text())
+
+    assert connection.execute("SELECT price_type FROM energy_price").fetchall() == [("normaal_dal",)]
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert {"prices", "energy_price", "day_ahead_prices"} <= tables
+    assert not tables & {"charging_costs", "price_strategy"}
+
+
+def test_v23_prices_are_only_tariffs_with_a_known_type(tmp_path):
+    connection = database_before(tmp_path, 23)
+    connection.executescript((MIGRATIONS / "V23__add_prices.sql").read_text())
+    insert = "INSERT INTO prices (price_type, total_price_eur_kwh) VALUES (?, 0.2)"
+
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute(insert, ("fixed", ))
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute(insert, ("day_ahead_15min", ))
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO prices (price_type, total_price_eur_kwh) VALUES ('normaal', -0.1)")
+
+    connection.execute(insert, ("normaal", ))
+    connection.execute(insert, ("normaal", ))  # a tariff can be changed by a new row with its own end date
+
+
+def test_v24_turns_the_energy_price_into_the_first_version_from_2000(tmp_path):
+    connection = database_before(tmp_path, 24)
+    connection.execute(
+        "UPDATE energy_price SET price_type = 'day_ahead_15min', energy_target_kwh = 30, deadline_time = '06:30',"
+        " markup_eur_kwh = 0.02, energy_tax_eur_kwh = 0.10, vat_percent = 9"
+    )
+
+    connection.executescript((MIGRATIONS / "V24__version_energy_price.sql").read_text())
+
+    assert connection.execute(
+        "SELECT valid_from, price_type, energy_target_kwh, deadline_time, markup_eur_kwh, energy_tax_eur_kwh, vat_percent "
+        "FROM energy_price_versions"
+    ).fetchall() == [("2000-01-01 00:00:00", "day_ahead_15min", 30, "06:30", 0.02, 0.10, 9)]
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert "energy_price" not in tables
+
+
+def test_v24_keeps_one_version_per_start_and_only_known_price_types(tmp_path):
+    connection = database_before(tmp_path, 24)
+    connection.executescript((MIGRATIONS / "V24__version_energy_price.sql").read_text())
+
+    connection.execute("INSERT INTO energy_price_versions (valid_from) VALUES ('2026-11-29 10:30:00')")
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO energy_price_versions (valid_from) VALUES ('2026-11-29 10:30:00')")
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO energy_price_versions (valid_from, price_type) VALUES ('2026-11-29 10:45:00', 'fixed')")

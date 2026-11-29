@@ -98,11 +98,15 @@ def seed_residents(cur: sqlite3.Cursor, data: dict) -> list[tuple[str, str]]:
 
 
 def seed_price(cur: sqlite3.Cursor, data: dict) -> None:
-    if cur.execute("SELECT COUNT(*) FROM charging_costs").fetchone()[0] == 0:
-        cur.execute(
-            "INSERT INTO charging_costs (kwh_price, kwh_price_dal, end_date, created) VALUES (?, ?, NULL, ?)",
-            (data["price_per_kwh"], data["price_per_kwh_dal"], timestamp(datetime.utcnow() - timedelta(days=60))),
-        )
+    if cur.execute("SELECT COUNT(*) FROM prices WHERE price_type IN ('normaal', 'dal')").fetchone()[0] == 0:
+        created = timestamp(datetime.utcnow() - timedelta(days=60))
+        # The prices include energy tax and VAT; the dev data has no energy tax, and the Dutch 21% VAT.
+        for price_type, total in (("normaal", data["price_per_kwh"]), ("dal", data["price_per_kwh_dal"])):
+            cur.execute(
+                "INSERT INTO prices (price_type, end_date, total_price_eur_kwh, energy_tax_eur_kwh, vat_percent, created)"
+                " VALUES (?, NULL, ?, 0, 21, ?)",
+                (price_type, total, created),
+            )
 
 
 def seed_history(cur: sqlite3.Cursor, data: dict, cards: list[tuple[str, str]]) -> int:

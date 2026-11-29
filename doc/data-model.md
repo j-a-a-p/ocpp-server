@@ -10,7 +10,7 @@ All timestamps are UTC. Foreign keys are enforced (`PRAGMA foreign_keys=ON`).
 > This file is kept up to date by the Cursor rule `.cursor/rules/data-model.mdc`. Update it in the same change as
 > any change to the models or migrations.
 >
-> Last migration covered: **V21**.
+> Last migration covered: **V24**.
 
 ## Entity relationship diagram
 
@@ -91,10 +91,12 @@ erDiagram
         datetime disconnected_at
     }
 
-    CHARGING_COSTS {
+    PRICES {
         integer id PK
-        decimal kwh_price "tariff normaal"
-        decimal kwh_price_dal "tariff dal, null = same as normaal"
+        text price_type "normaal | dal"
+        real total_price_eur_kwh "incl. energy tax and VAT"
+        real energy_tax_eur_kwh
+        real vat_percent
         date end_date
         datetime created
     }
@@ -108,11 +110,36 @@ erDiagram
         datetime created_at
         datetime updated_at
     }
+
+    DAY_AHEAD_PRICES {
+        integer id PK
+        datetime starts_at UK "UTC start of a 15 minute period"
+        real price_eur_mwh
+        datetime fetched_at
+    }
+
+    ENERGY_PRICE_VERSIONS {
+        integer id PK
+        datetime valid_from UK "UTC start of a 15 minute period; the version applies until the next one"
+        text price_type "normaal_dal | day_ahead_15min"
+        real energy_target_kwh
+        text deadline_time "HH:MM, local time"
+        real markup_eur_kwh
+        real energy_tax_eur_kwh
+        real vat_percent
+        datetime created
+    }
+
+    STATION_MAX_POWER {
+        text station_id PK "OCPP station id, no FK"
+        real max_power_kw
+        datetime reported_at
+    }
 ```
 
 `charge_transactions.station_id`, `refused_cards.station_id` and `station_connections.station_id` all hold the same
 OCPP station id, but there is no `stations` table: stations are not stored, only what they did.
-`refused_cards`, `station_connections`, `charging_costs`, `charging_profiles` and `locations` have no foreign keys of their own.
+`refused_cards`, `station_connections`, `prices`, `charging_profiles`, `locations`, `day_ahead_prices`, `energy_price_versions` and `station_max_power` have no foreign keys of their own.
 
 ## Tables
 
@@ -248,20 +275,25 @@ the station is connected now, or it was when the station controller stopped (`la
 Indexes: `idx_station_connections_station_connected (station_id, connected_at)`,
 `idx_station_connections_open (station_id) WHERE disconnected_at IS NULL`.
 
-### `charging_costs`
+### `prices`
 
-The price per kWh, in two tariffs. Dal is the weekend and every day from 21:00 to 07:00 (Dutch time), normaal is the
-rest. The active price is the row with no `end_date` or a future one (kept to one row by the application).
+The tariffs per kWh: normaal and dal. Dal is the weekend and every day from 21:00 to 07:00 (Dutch time), normaal is the
+rest. Each row holds the total price per kWh including energy tax and VAT, and the two taxes in it, so the net price
+(excluding both) is calculated for every price type: `net = total / (1 + vat_percent / 100) - energy_tax_eur_kwh`.
+The active price is the row with no `end_date` or a future one (kept to one row per type by the application).
+Tariffs change about once a year. Replaces the former `charging_costs` table, whose rows were migrated by V23.
 
 | Column | Type | Null | Notes |
 |---|---|---|---|
 | `id` | INTEGER | no | PK, autoincrement |
-| `kwh_price` | DECIMAL(10,4) | no | tariff normaal |
-| `kwh_price_dal` | DECIMAL(10,4) | yes | tariff dal; empty means the same as normaal |
+| `price_type` | TEXT | no | `normaal` or `dal` (`PriceType`) |
+| `total_price_eur_kwh` | REAL | no | total per kWh, including energy tax and VAT; above 0 |
+| `energy_tax_eur_kwh` | REAL | no | default 0; energy tax per kWh, excluding VAT |
+| `vat_percent` | REAL | no | default 21 |
 | `end_date` | DATE | yes | |
 | `created` | DATETIME | yes | default now |
 
-Indexes: `idx_charging_costs_end_date (end_date)`.
+Indexes: `idx_prices_type_end_date (price_type, end_date)`.
 
 ### `charging_profiles`
 
@@ -279,6 +311,62 @@ A charging limit, for example a maximum current.
 
 Indexes: `idx_charging_profiles_type (profile_type)`, `idx_charging_profiles_status (status)`.
 
+### `day_ahead_prices`
+
+The day-ahead market price of the Dutch bidding zone, retrieved once a day from Energy-Charts. The market prices per
+15 minutes, so a day has 96 periods (92 or 100 on daylight saving days). Stored once: a retrieval that finds a period
+already stored leaves it alone. This is the precise log of the market prices: the markup, energy tax and VAT are added when a price is read (see `energy_price_versions`), so they are not stored here.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | INTEGER | no | PK, autoincrement |
+| `starts_at` | DATETIME | no | unique; UTC start of the period |
+| `price_eur_mwh` | REAL | no | the price as published, in EUR/MWh |
+| `fetched_at` | DATETIME | no | default now |
+
+Indexes: the unique constraint on `starts_at`.
+
+### `energy_price_versions`
+
+The energy price settings, as versions. `price_type` is what is used for charging: the normaal and dal tariffs
+(`normaal_dal`, the `prices` table) or the day-ahead market price per 15 minutes (`day_ahead_15min`). The markup, energy
+tax and VAT are added to the day-ahead market price of `day_ahead_prices` when it is read; the markup and energy tax
+exclude VAT, and VAT is added over both. The energy target and deadline are for the day-ahead plan.
+
+A version applies from `valid_from` (UTC, the start of a 15 minute period) until the next version's `valid_from`. So each
+day-ahead period is priced with the settings that applied when it started, and the history of the settings is kept:
+- Saving changed settings adds a version from the start of the current 15 minute period. Saving the same settings adds nothing.
+- Saving again within the same 15 minute period replaces that period's version, since no period was priced with it yet.
+- The first version has `valid_from` 2000-01-01 00:00:00, so it covers every stored period. V24 turned the former
+  single `energy_price` row into this version; the grid fee and the fixed monthly costs were removed earlier (V23).
+
+The current settings are the version with the latest `valid_from`.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | INTEGER | no | PK, autoincrement |
+| `valid_from` | DATETIME | no | unique; UTC start of the 15 minute period the version applies from |
+| `price_type` | TEXT | no | default `normaal_dal`; `normaal_dal` or `day_ahead_15min` |
+| `energy_target_kwh` | REAL | no | default 0; energy that must be ready by the deadline |
+| `deadline_time` | TEXT | no | default `07:00`; `HH:MM`, local time |
+| `markup_eur_kwh` | REAL | no | default 0; supplier margin, excluding VAT |
+| `energy_tax_eur_kwh` | REAL | no | default 0; energy tax (energiebelasting), excluding VAT |
+| `vat_percent` | REAL | no | default 21 |
+| `created` | DATETIME | no | default now |
+
+Indexes: the unique constraint on `valid_from`.
+
+### `station_max_power`
+
+The maximum charging power of each station in kW, as the station controller reports it when the station connects. The
+day-ahead optimizer uses it as the upper limit per period.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `station_id` | TEXT | no | PK; the OCPP station id, no FK |
+| `max_power_kw` | REAL | no | |
+| `reported_at` | DATETIME | no | default now |
+
 ## Deleting data
 
 - A card cannot be deleted while a charge refers to it, and a resident cannot be deleted while a card refers to
@@ -292,5 +380,6 @@ Indexes: `idx_charging_profiles_type (profile_type)`, `idx_charging_profiles_sta
 
 - `households`: only `id`, `start_date`, `end_date`.
 - `cards`: without `name`.
-- Not declared: `locations`, `charging_costs`, `charging_profiles`.
+- Not declared: `locations`, `prices`, `charging_profiles`, `day_ahead_prices`, `energy_price_versions`.
+- `station_max_power`: declared in full (the station controller writes it).
 - `residents`, `charge_transactions`, `power_logs`, `refused_cards`, `station_connections` match the cloud API models.
