@@ -3,35 +3,25 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import Residents from "./Residents";
 import { json, mockFetch, requests } from "./test/mockFetch";
+import { chooseLocation, DORPS, HOOFD, KERK_10, KERK_3A, LOCATIONS as locations, UNIT_A, type TestLocation } from "./test/locations";
 import { renderWithProviders } from "./test/render";
 
-const address = (
-  street_name: string | null,
-  house_number: string | null = null,
-  house_number_suffix: string | null = null,
-  zip_code: string | null = "3511 AB",
-  city: string | null = "Utrecht",
-) => ({ street_name, house_number, house_number_suffix, zip_code: street_name ? zip_code : null, city: street_name ? city : null });
+/** What the API says about the location of a resident. */
+const at = (location: TestLocation | null) => ({ location_id: location?.id ?? null, location });
 
 const residents = [
   {
     id: 1, full_name: "Anna Anderson", email: "anna@example.com", status: "active",
     roles: ["manager", "resident"], household_id: 10, is_main_member: true, household_head_id: null,
     residency_start_date: "2026-01-01", residency_end_date: null, residency_state: "active" as const,
-    ...address("Hoofdstraat", "12"),
+    ...at(HOOFD),
   },
   {
     id: 2, full_name: "Bob Brown", email: "bob@example.com", status: "invited",
     roles: ["resident"], household_id: 20, is_main_member: true, household_head_id: null,
     residency_start_date: "2026-01-01", residency_end_date: null, residency_state: "active" as const,
-    ...address("Kerkstraat", "3", "A"),
+    ...at(KERK_3A),
   },
-];
-
-const addressOptions = [
-  { street_name: "Hoofdstraat", house_number: "12", house_number_suffix: null, zip_code: "3511 AB", city: "Utrecht" },
-  { street_name: "Hoofdstraat", house_number: "12", house_number_suffix: "A", zip_code: "3511 AB", city: "Utrecht" },
-  { street_name: "Kerkstraat", house_number: "3", house_number_suffix: null, zip_code: "3512 CD", city: "Utrecht" },
 ];
 
 const cards = [
@@ -41,7 +31,7 @@ const cards = [
 ];
 
 const routes = (list: unknown = residents, cardList: unknown = cards) => ({
-  "GET /residents/address-options": json(addressOptions),
+  "GET /locations/": json(locations),
   "GET /cards/": () => json(cardList),
   "GET /residents/": () => json(list),
 });
@@ -81,21 +71,22 @@ describe("Residents", () => {
     expect(await screen.findByText("Active")).toBeInTheDocument();
   });
 
-  it("groups the residents by address, in order, and puts accounts without an address last", async () => {
+  it("groups the residents by location, in order, and puts accounts without a location last", async () => {
     mockFetch(
       routes([
-        { ...residents[1], id: 5, full_name: "Carol Clark", household_id: 50, ...address("Kerkstraat", "10") },
-        { ...residents[1], id: 4, full_name: "Dave Dunn", roles: ["manager"], household_id: null, is_main_member: false, ...address(null) },
-        { ...residents[1], id: 3, full_name: "Eve Evans", household_id: 10, is_main_member: false, household_head_id: 1, ...address("Hoofdstraat", "12") },
+        { ...residents[1], id: 5, full_name: "Carol Clark", household_id: 50, ...at(KERK_10) },
+        { ...residents[1], id: 4, full_name: "Dave Dunn", roles: ["manager"], household_id: null, is_main_member: false, ...at(null) },
+        { ...residents[1], id: 3, full_name: "Eve Evans", household_id: 10, is_main_member: false, household_head_id: 1, ...at(HOOFD) },
         residents[0],
-        { ...residents[1], id: 6, full_name: "Bob Brown", household_id: 20, ...address("Kerkstraat", "3", "A") },
+        { ...residents[1], id: 6, full_name: "Bob Brown", household_id: 20, ...at(KERK_3A) },
+        { ...residents[1], id: 7, full_name: "Fay Fox", household_id: 70, ...at(UNIT_A) },
       ])
     );
 
     renderWithProviders(<Residents />);
     await screen.findByText("Anna Anderson");
 
-    const headings = ["Hoofdstraat 12", "Kerkstraat 3 A", "Kerkstraat 10", "No address"];
+    const headings = ["Hoofdstraat 12", "Kerkstraat 3 A", "Kerkstraat 10", "Unit A", "No location"];
     const rows = Array.from(document.querySelectorAll("tbody tr")).map((row) => row.textContent ?? "");
     const positions = headings.map((heading) => rows.findIndex((row) => row.startsWith(heading)));
     expect(positions.every((position) => position >= 0)).toBe(true);
@@ -106,18 +97,19 @@ describe("Residents", () => {
     expect(rows[hoofdstraat + 1]).toContain("Anna Anderson");
     expect(rows[hoofdstraat + 2]).toContain("Eve Evans");
     expect(within(screen.getByText("Eve Evans").closest("tr") as HTMLElement).getByText("Household member")).toBeInTheDocument();
-    expect(rows[positions[3] + 1]).toContain("Dave Dunn");
+    expect(rows[positions[4] + 1]).toContain("Dave Dunn");
   });
 
-  it("invites a new resident with an address", async () => {
+  it("invites a new resident at a location", async () => {
     let list = residents;
     const fetchMock = mockFetch({
       ...routes(),
       "GET /residents/": () => json(list),
       "POST /residents/": (_url, init) => {
+        const body = JSON.parse(String(init?.body));
         const created = {
           id: 3, status: "invited", household_id: 30, is_main_member: true, household_head_id: null,
-          residency_end_date: null, residency_state: "active", ...JSON.parse(String(init?.body)),
+          residency_end_date: null, residency_state: "active", ...body, ...at(locations.find((l) => l.id === body.location_id)!),
         };
         list = [...residents, created];
         return json(created);
@@ -129,61 +121,48 @@ describe("Residents", () => {
     await userEvent.click(screen.getByRole("button", { name: /add resident/i }));
     await userEvent.type(screen.getByLabelText("Full name"), "Carol Clark");
     await userEvent.type(screen.getByLabelText("Email"), "carol@example.com");
-    await userEvent.type(screen.getByLabelText("Street name"), "Dorpsweg");
-    await userEvent.type(screen.getByLabelText("House number"), "7");
-    await userEvent.type(screen.getByLabelText("Suffix"), "b");
-    await userEvent.type(screen.getByLabelText("Zip code"), "3511 AB");
-    await userEvent.type(screen.getByLabelText("City"), "Utrecht");
+    await chooseLocation("Dorpsweg 7 b");
     await userEvent.click(screen.getByRole("button", { name: /send invitation/i }));
 
     expect(await screen.findByText("Resident invited")).toBeInTheDocument();
     expect(await screen.findByText("Carol Clark")).toBeInTheDocument();
-    expect(screen.getByText("Dorpsweg 7 b")).toBeInTheDocument();
+    expect(screen.getByText("Dorpsweg 7 b", { selector: "strong" })).toBeInTheDocument();
     const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST")!;
     expect(lastBody(fetchMock, "POST")).toEqual({
       full_name: "Carol Clark",
       email: "carol@example.com",
       roles: ["resident"],
-      street_name: "Dorpsweg",
-      house_number: "7",
-      house_number_suffix: "b",
-      zip_code: "3511 AB",
-      city: "Utrecht",
+      location_id: DORPS.id,
       residency_start_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
     });
     expect(post[1]).toMatchObject({ credentials: "include" });
   });
 
-  it("suggests the streets in use and, once a street is chosen, only the numbers on that street", async () => {
+  it("offers the locations that management maintains, and finds them by place too", async () => {
     mockFetch(routes());
     renderWithProviders(<Residents />);
     await screen.findByText("Anna Anderson");
     await userEvent.click(screen.getByRole("button", { name: /add resident/i }));
 
-    await userEvent.click(screen.getByLabelText("Street name"));
-    const streets = Array.from(document.querySelectorAll(".ant-select-item-option")).map((option) => option.textContent);
-    expect(streets).toEqual(["Hoofdstraat", "Kerkstraat"]);
+    await userEvent.click(screen.getByLabelText("Location"));
+    const optionTexts = () =>
+      Array.from(document.querySelectorAll(".ant-select-item-option-content")).map((option) => option.textContent);
+    await waitFor(() => expect(optionTexts()).toEqual(locations.map((location) => location.label)));
 
-    await userEvent.type(screen.getByLabelText("Street name"), "Kerkstraat");
-    await userEvent.click(screen.getByLabelText("House number"));
-    await waitFor(() => {
-      const numbers = Array.from(document.querySelectorAll(".ant-select-item-option")).map((option) => option.textContent);
-      // The dropdown of the street field may still be fading out, so look for what is there and what is not.
-      expect(numbers).toContain("3");
-      expect(numbers).not.toContain("12");
-    });
+    await userEvent.type(screen.getByLabelText("Location"), "3512");
+    await waitFor(() => expect(optionTexts()).toEqual(["Kerkstraat 3 A", "Kerkstraat 10"]));
   });
 
-  it("only asks for an address when the account is a resident", async () => {
+  it("only asks for a location when the account is a resident", async () => {
     const fetchMock = mockFetch({ ...routes(), "POST /residents/": json({ id: 9 }) });
     renderWithProviders(<Residents />);
     await screen.findByText("Anna Anderson");
     await userEvent.click(screen.getByRole("button", { name: /add resident/i }));
-    expect(screen.getByLabelText("Street name")).toBeInTheDocument();
+    expect(screen.getByLabelText("Location")).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("checkbox", { name: /resident/i }));
     await userEvent.click(screen.getByRole("checkbox", { name: /manager/i }));
-    expect(screen.queryByLabelText("Street name")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Location")).not.toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Full name"), "Dave Dunn");
     await userEvent.type(screen.getByLabelText("Email"), "dave@example.com");
     await userEvent.click(screen.getByRole("button", { name: /send invitation/i }));
@@ -203,10 +182,7 @@ describe("Residents", () => {
 
     expect(await screen.findByText("Please enter full name")).toBeInTheDocument();
     expect(await screen.findByText("Please enter a valid email")).toBeInTheDocument();
-    expect(await screen.findByText("Please enter street name")).toBeInTheDocument();
-    expect(await screen.findByText("Please enter house number")).toBeInTheDocument();
-    expect(await screen.findByText("Please enter zip code")).toBeInTheDocument();
-    expect(await screen.findByText("Please enter city")).toBeInTheDocument();
+    expect(await screen.findByText("Please choose a location")).toBeInTheDocument();
     expect(requests(fetchMock).filter((request) => request.startsWith("POST"))).toEqual([]);
   });
 
@@ -234,10 +210,7 @@ describe("Residents", () => {
     await userEvent.click(screen.getByRole("button", { name: /add resident/i }));
     await userEvent.type(screen.getByLabelText("Full name"), "Anna Again");
     await userEvent.type(screen.getByLabelText("Email"), "anna@example.com");
-    await userEvent.type(screen.getByLabelText("Street name"), "Hoofdstraat");
-    await userEvent.type(screen.getByLabelText("House number"), "12");
-    await userEvent.type(screen.getByLabelText("Zip code"), "3511 AB");
-    await userEvent.type(screen.getByLabelText("City"), "Utrecht");
+    await chooseLocation("Hoofdstraat 12");
     await userEvent.click(screen.getByRole("button", { name: /send invitation/i }));
 
     expect(await screen.findByText("Resident with this email already exists")).toBeInTheDocument();
@@ -253,7 +226,7 @@ describe("Residents", () => {
 
     await userEvent.click(within(row).getByRole("button", { name: /edit/i }));
     expect(screen.getByLabelText("Email")).toBeDisabled();
-    expect(screen.getByLabelText("Street name")).toHaveValue("Hoofdstraat");
+    expect(within(screen.getByRole("dialog")).getByTitle("Hoofdstraat 12")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("checkbox", { name: /manager/i }));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
 
@@ -261,11 +234,7 @@ describe("Residents", () => {
     expect(lastBody(fetchMock, "PUT")).toEqual({
       full_name: "Anna Anderson",
       roles: ["resident"],
-      street_name: "Hoofdstraat",
-      house_number: "12",
-      house_number_suffix: null,
-      zip_code: "3511 AB",
-      city: "Utrecht",
+      location_id: HOOFD.id,
       residency_start_date: "2026-01-01",
     });
   });
@@ -400,7 +369,7 @@ describe("Residents", () => {
           const created = {
             id: 99, status: "invited", roles: ["resident"], household_id: 10, is_main_member: false, household_head_id: 1,
             residency_start_date: "2026-01-01", residency_end_date: null, residency_state: "active" as const,
-            ...address("Hoofdstraat", "12"), ...JSON.parse(String(init?.body)),
+            ...at(HOOFD), ...JSON.parse(String(init?.body)),
           };
           list = [...list, created];
           return json(created);
@@ -445,7 +414,7 @@ describe("Residents", () => {
       expect(await screen.findByRole("button", { name: "Add new resident at Hoofdstraat 12" })).toBeInTheDocument();
     });
 
-    it("pre-fills the address when clicking Add new resident on a terminated address", async () => {
+    it("pre-fills the location when clicking Add new resident on a terminated location", async () => {
       const endingResidents = [
         { ...residents[0], residency_end_date: "2026-12-31", residency_state: "active" as const },
       ];
@@ -456,9 +425,8 @@ describe("Residents", () => {
       await userEvent.click(screen.getByRole("button", { name: "Add new resident at Hoofdstraat 12" }));
       const dialog = await screen.findByRole("dialog");
       expect(within(dialog).getByText("Add new resident at Hoofdstraat 12")).toBeInTheDocument();
-      expect(within(dialog).getByLabelText("Street name")).toHaveValue("Hoofdstraat");
-      expect(within(dialog).getByLabelText("Street name")).toBeDisabled();
-      expect(within(dialog).getByLabelText("House number")).toHaveValue("12");
+      expect(within(dialog).getByTitle("Hoofdstraat 12")).toBeInTheDocument();
+      expect(within(dialog).getByLabelText("Location")).toBeDisabled();
       expect(within(dialog).getByLabelText("Residency start date")).toBeInTheDocument();
     });
 

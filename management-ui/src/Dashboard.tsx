@@ -1,6 +1,7 @@
 import { Col, Row } from "antd";
 import ChargerStatusCard from "./components/ChargerStatusCard";
 import ChargeSummaryCards from "./components/ChargeSummaryCards";
+import HouseholdOverview from "./components/HouseholdOverview";
 
 const Dashboard: React.FC = () => (
   <Row gutter={[16, 16]}>
@@ -9,6 +10,9 @@ const Dashboard: React.FC = () => (
     </Col>
     <Col xs={24} xl={14}>
       <ChargeSummaryCards />
+    </Col>
+    <Col xs={24}>
+      <HouseholdOverview />
     </Col>
   </Row>
 );

@@ -12,6 +12,8 @@ const stack = (validate: Response) =>
     "GET /charge-transactions/all": json([]),
     "GET /meter_values.json": new Response("", { status: 404 }),
     "GET /residents/": json([]),
+    "GET /households/summary": json({ active_households: 0, upcoming_households: 0, ended_households: 0, charging_households: 0, activity_days: 30, change_window_days: 30, changes: [] }),
+    "GET /households/": json([]),
     "GET /charging-costs/": json([{ id: 1, kwh_price: 0.31, kwh_price_dal: 0.3, end_date: null, created: "2026-11-01T08:00:00" }]),
     "GET /charging-profiles/types/available": json({ profile_types: [] }),
     "GET /charging-profiles/": json([]),
@@ -71,7 +73,7 @@ describe("management App", () => {
 
     await waitFor(() => expect(pageTitle()).toBe("Dashboard"));
     const labels = within(sidebar()).getAllByRole("menuitem").map((item) => item.textContent);
-    expect(labels).toEqual(["Dashboard", "Residents", "Charges", "Power logs", "Stations", "Profiles", "Settings"]);
+    expect(labels).toEqual(["Dashboard", "Residents", "Households", "Locations", "Charges", "Power logs", "Stations", "Profiles", "Settings"]);
   });
 
   it("opens the page of a menu item and loads its data", async () => {
@@ -84,6 +86,18 @@ describe("management App", () => {
     expect(await screen.findByText("€0.3100")).toBeInTheDocument();
     expect(pageTitle()).toBe("Settings");
     expect(window.location.pathname).toBe("/management-ui/settings");
+  });
+
+  it("opens the households page from the menu", async () => {
+    stack(json({}));
+    open("/");
+    await waitFor(() => expect(pageTitle()).toBe("Dashboard"));
+
+    await userEvent.click(within(sidebar()).getByRole("menuitem", { name: /households/i }));
+
+    expect(await screen.findByText("0 households")).toBeInTheDocument();
+    expect(pageTitle()).toBe("Households");
+    expect(window.location.pathname).toBe("/management-ui/households");
   });
 
   it("opens the stations page from the menu", async () => {

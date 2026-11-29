@@ -162,8 +162,12 @@ class TestLogin:
             "residency_start_date": None,
             "residency_end_date": None,
             "residency_state": "active",
-            "street_name": None, "house_number": None, "house_number_suffix": None,
-            "zip_code": None, "city": None,
+            "location_id": resident.location_id,
+            "location": {
+                "id": resident.location_id, "street_name": None, "house_number": None, "house_number_suffix": None,
+                "zip_code": None, "city": None, "description": resident.location.description,
+                "label": resident.location.description,
+            },
         }
 
     def test_validating_for_the_management_portal_needs_the_manager_role(self, login_as, make_resident):
@@ -174,7 +178,7 @@ class TestLogin:
         assert only_resident.get("/auth/validate").status_code == 200
         assert manager.get("/auth/validate", params={"flow": "management"}).status_code == 200
 
-    def test_validate_returns_the_roles_and_the_address(self, login_as, make_resident):
+    def test_validate_returns_the_roles_and_the_location(self, login_as, make_resident):
         head = make_resident(email="anna@example.com", roles="resident", street_name="Hoofdstraat", house_number="12", house_number_suffix="A")
         member = make_resident(email="bob@example.com", roles="resident", household_head_id=head.id)
 
@@ -182,6 +186,8 @@ class TestLogin:
 
         assert body["roles"] == ["resident"]
         assert body["household_head_id"] == head.id
+        assert body["location_id"] == head.location_id
+        assert body["location"]["label"] == "Hoofdstraat 12 A"
 
     def test_the_cookie_is_secure_when_the_browser_used_https(self, client, db, make_resident):
         token = self.request_link(client, db, make_resident())

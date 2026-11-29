@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { ChargeTransaction } from "../services/chargeTransactionService";
-import { addressKey } from "./address";
+import { locationKey, type LocationInfo } from "./location";
 import { buildYearlyReport } from "./yearlyReport";
+
+const place = (id: number, street_name: string, house_number: string, label: string): LocationInfo => ({
+  id, street_name, house_number, house_number_suffix: null, zip_code: "3511 AB", city: "Utrecht", description: null, label,
+});
+const HOOFDSTRAAT = place(1, "Hoofdstraat", "12", "Hoofdstraat 12");
+const KERKSTRAAT = place(2, "Kerkstraat", "3", "Kerkstraat 3");
 
 const charge = (
   id: number,
@@ -12,7 +18,7 @@ const charge = (
   extra: Partial<ChargeTransaction> = {}
 ): ChargeTransaction => ({
   id, station_id: "CP1", rfid: "04AABBCC", created, final_energy_kwh, resident_name,
-  street_name: "Hoofdstraat", house_number: "12", house_number_suffix: null, zip_code: "3511 AB", city: "Utrecht",
+  location_id: HOOFDSTRAAT.id, location: HOOFDSTRAAT,
   total_cost: costs.reduce((sum, cost) => sum + cost, 0),
   ...extra,
 });
@@ -21,31 +27,31 @@ const charge = (
 const transactions = [
   charge(1, "Anna Anderson", "2026-11-20T12:00:00", 5.5, [1, 0.65], { card_name: "Tesla", ended: "2026-11-20T13:30:00" }),
   charge(2, "Anna Anderson", "2026-11-05T12:00:00", 10, [3]),
-  charge(3, "Bob Brown", "2026-11-12T12:00:00", 8, [2.4]), // lives at the same address as Anna
-  charge(7, "Carol Clark", "2026-11-13T12:00:00", 9, [2.7], { street_name: "Kerkstraat", house_number: "3" }),
+  charge(3, "Bob Brown", "2026-11-12T12:00:00", 8, [2.4]), // lives at the same location as Anna
+  charge(7, "Carol Clark", "2026-11-13T12:00:00", 9, [2.7], { location_id: KERKSTRAAT.id, location: KERKSTRAAT }),
   charge(4, "Anna Anderson", "2026-10-15T12:00:00", 4, [1.2]),
   charge(5, "Anna Anderson", "2025-12-15T12:00:00", 6, [1.8]),
   charge(6, "Anna Anderson", "2026-11-14T12:00:00", 0, []), // failed start: no energy
 ];
 
 describe("buildYearlyReport", () => {
-  const home = addressKey({ street_name: "Hoofdstraat", house_number: "12" });
+  const home = locationKey({ location_id: HOOFDSTRAAT.id });
   const report = buildYearlyReport(transactions, home, 2026, new Date("2026-12-31T10:00:00Z"));
 
-  it("adds up what the address has to pay and the energy of that year", () => {
-    expect(report.address).toBe("Hoofdstraat 12");
-    expect(report.address_key).toBe(home);
+  it("adds up what the location has to pay and the energy of that year", () => {
+    expect(report.location).toBe("Hoofdstraat 12");
+    expect(report.location_key).toBe(home);
     expect(report.year).toBe(2026);
     expect(report.total_cost).toBeCloseTo(8.25);
     expect(report.total_energy).toBeCloseTo(27.5);
     expect(report.generated).toEqual(new Date("2026-12-31T10:00:00Z"));
   });
 
-  it("names everybody who charged at the address, in order of name", () => {
+  it("names everybody who charged at the location, in order of name", () => {
     expect(report.residents).toEqual(["Anna Anderson", "Bob Brown"]);
   });
 
-  it("lists the charges of everybody at the address oldest first, without other addresses, other years and failed charges", () => {
+  it("lists the charges of everybody at the location oldest first, without other locations, other years and failed charges", () => {
     expect(report.sessions.map((session) => session.id)).toEqual([4, 2, 3, 1]);
     expect(report.sessions.map((session) => session.resident)).toEqual(["Anna Anderson", "Anna Anderson", "Bob Brown", "Anna Anderson"]);
   });
@@ -69,17 +75,7 @@ describe("buildYearlyReport", () => {
     expect(report.months[1].cost).toBeCloseTo(7.05);
   });
 
-  it("is the same address whatever the case or the zip code of the resident", () => {
-    const other = buildYearlyReport(
-      [charge(1, "Eve Ewing", "2026-11-05T12:00:00", 3, [1], { street_name: "HOOFDSTRAAT", zip_code: "9999 ZZ" })],
-      home,
-      2026,
-    );
-
-    expect(other.sessions).toHaveLength(1);
-  });
-
-  it("is empty for an address or year without charges", () => {
+  it("is empty for a location or year without charges", () => {
     const empty = buildYearlyReport(transactions, "nobody", 2026);
 
     expect(empty.sessions).toEqual([]);
@@ -88,20 +84,20 @@ describe("buildYearlyReport", () => {
     expect(empty.total_cost).toBe(0);
   });
 
-  it("reports the charges of residents without an address together", () => {
-    const nowhere = { street_name: null, house_number: null };
+  it("reports the charges of residents without a location together", () => {
+    const nowhere = { location_id: null, location: null };
     const loose = [
       charge(1, "Dave Dee", "2026-11-05T12:00:00", 3, [1], nowhere),
       charge(2, "Eve Ewing", "2026-11-06T12:00:00", 2, [0.6], nowhere),
     ];
 
-    const result = buildYearlyReport(loose, addressKey({}), 2026);
+    const result = buildYearlyReport(loose, locationKey({}), 2026);
 
-    expect(result.address).toBe("No address");
+    expect(result.location).toBe("No location");
     expect(result.sessions).toHaveLength(2);
   });
 
-  it("splits consecutive households at the same address and clips the period to their stay", () => {
+  it("splits consecutive households at the same location and clips the period to their stay", () => {
     const split = [
       charge(1, "Anna Anderson", "2026-03-05T12:00:00", 10, [3], {
         household_id: 10, main_resident_name: "Anna Anderson", main_resident_email: "anna@example.com",

@@ -6,14 +6,14 @@ const { Title, Paragraph, Text } = Typography;
 
 interface UpcomingResidencyLandingProps {
   fullName: string;
-  address: string | null;
+  location: string | null;
   startDate: string;
   isMainMember: boolean;
 }
 
 const UpcomingResidencyLanding: React.FC<UpcomingResidencyLandingProps> = ({
   fullName,
-  address,
+  location,
   startDate,
   isMainMember,
 }) => {
@@ -36,7 +36,7 @@ const UpcomingResidencyLanding: React.FC<UpcomingResidencyLandingProps> = ({
       icon: <TeamOutlined />,
       title: "3. Household & billing",
       description: isMainMember
-        ? "As the main member of your household, you receive invoices and updates for all sessions at your address. You can already invite household members below so they are ready with their own cards."
+        ? "As the main member of your household, you receive invoices and updates for all sessions at your location. You can already invite household members below so they are ready with their own cards."
         : "Your charging sessions are billed together with your household. Invoices and updates go to the main member of your household.",
     },
   ];
@@ -49,9 +49,9 @@ const UpcomingResidencyLanding: React.FC<UpcomingResidencyLandingProps> = ({
             <Tag color="processing" icon={<CalendarOutlined />}>
               Charging starts on {formattedDate}
             </Tag>
-            {address && (
+            {location && (
               <Tag icon={<HomeOutlined />}>
-                {address}
+                {location}
               </Tag>
             )}
           </Flex>

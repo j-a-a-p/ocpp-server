@@ -15,8 +15,8 @@ const session = (index: number, overrides: Partial<ReportSession> = {}): ReportS
 });
 
 const report = (sessions: ReportSession[], overrides: Partial<YearlyReport> = {}): YearlyReport => ({
-  address: "Hoofdstraat 12",
-  address_key: "hoofdstraat|12|",
+  location: "Hoofdstraat 12",
+  location_key: "1",
   residents: ["Anna Anderson"],
   year: 2026,
   generated: new Date(2026, 11, 31, 10, 0),
@@ -28,7 +28,7 @@ const report = (sessions: ReportSession[], overrides: Partial<YearlyReport> = {}
 });
 
 describe("createYearlyReportPdf", () => {
-  it("makes a PDF with the address, the amount to pay and when they charged", async () => {
+  it("makes a PDF with the location, the amount to pay and when they charged", async () => {
     const doc = await createYearlyReportPdf(
       report([session(1), session(2, { card: "Zoe", cost: 1234.5, energy: 1500 })], { total_cost: 1237.5, total_energy: 1510 })
     );
@@ -58,7 +58,7 @@ describe("createYearlyReportPdf", () => {
     for (let page = 1; page <= pages; page += 1) expect(pdf).toContain(`Page ${page} of ${pages}`);
   });
 
-  it("lists everybody at the address, with a column for who charged when there are more of them", async () => {
+  it("lists everybody at the location, with a column for who charged when there are more of them", async () => {
     const together = report([session(1), session(2, { resident: "Bob Brown" })], { residents: ["Anna Anderson", "Bob Brown"] });
 
     const pdf = (await createYearlyReportPdf(together)).output();
@@ -68,7 +68,7 @@ describe("createYearlyReportPdf", () => {
     expect(pdf).toContain("(Bob Brown)");
   });
 
-  it("has no column for who charged when one person lives at the address", async () => {
+  it("has no column for who charged when one person lives at the location", async () => {
     const pdf = (await createYearlyReportPdf(report([session(1)]))).output();
 
     expect(pdf).not.toContain("(Resident)");
@@ -80,7 +80,7 @@ describe("createYearlyReportPdf", () => {
     expect(doc.output()).toContain("09:00");
   });
 
-  it("names the document after the address and the year", async () => {
+  it("names the document after the location and the year", async () => {
     const doc = await createYearlyReportPdf(report([session(1)]));
 
     expect(doc.output()).toContain("/Title (Charging report 2026 - Hoofdstraat 12)");
@@ -115,20 +115,20 @@ describe("toPdfText", () => {
 });
 
 describe("reportFileName", () => {
-  it("is the year and the address", () => {
-    expect(reportFileName({ address: "Hoofdstraat 12 A", year: 2026 })).toBe("charging-report-2026-hoofdstraat-12-a.pdf");
+  it("is the year and the location", () => {
+    expect(reportFileName({ location: "Hoofdstraat 12 A", year: 2026 })).toBe("charging-report-2026-hoofdstraat-12-a.pdf");
   });
 
   it("leaves out accents and odd characters", () => {
-    expect(reportFileName({ address: "Zoë O'Brienlaan 3", year: 2025 })).toBe("charging-report-2025-zoe-o-brienlaan-3.pdf");
+    expect(reportFileName({ location: "Zoë O'Brienlaan 3", year: 2025 })).toBe("charging-report-2025-zoe-o-brienlaan-3.pdf");
   });
 
-  it("copes with an address without letters", () => {
-    expect(reportFileName({ address: "李明", year: 2026 })).toBe("charging-report-2026-address.pdf");
+  it("copes with a location without letters", () => {
+    expect(reportFileName({ location: "李明", year: 2026 })).toBe("charging-report-2026-location.pdf");
   });
 
   it("appends the main member name when provided so mid-year reports have distinct file names", () => {
-    expect(reportFileName({ address: "Hoofdstraat 12", year: 2026, main_resident: "Anna Anderson" })).toBe(
+    expect(reportFileName({ location: "Hoofdstraat 12", year: 2026, main_resident: "Anna Anderson" })).toBe(
       "charging-report-2026-hoofdstraat-12-anna-anderson.pdf",
     );
   });

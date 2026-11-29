@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   App,
-  AutoComplete,
   Avatar,
   Button,
   Card,
@@ -31,20 +30,24 @@ import {
 } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
 import { API_BASE_URL } from "./config";
+import LocationSelect from "./components/LocationSelect";
+import { getLocations, type Location } from "./services/locationService";
 import {
-  addressSuggestions,
-  groupByAddress,
+  groupByLocation,
   residencyStateOf,
-  type Address,
   type HouseholdGroup,
+  type LocationInfo,
   type ResidencyState,
-} from "./utils/address";
+} from "./utils/location";
 import { formatInteger } from "./utils/format";
 
 const { Text } = Typography;
 
-interface Resident extends Address {
+interface Resident {
   id: number;
+  /** Where the household of the resident lives. Empty for an account that is not a resident. */
+  location_id: number | null;
+  location: LocationInfo | null;
   full_name: string;
   email: string;
   status: string;
@@ -90,11 +93,7 @@ interface ResidentFormValues {
   full_name: string;
   email: string;
   roles: string[];
-  street_name?: string;
-  house_number?: string;
-  house_number_suffix?: string;
-  zip_code?: string;
-  city?: string;
+  location_id?: number;
   residency_start_date?: Dayjs | null;
 }
 
@@ -110,8 +109,9 @@ interface TerminationFormValues {
 interface GroupRow {
   key: string;
   isGroup: true;
-  address: string | null;
-  sampleAddress: Address;
+  /** What to show for the location, null for the accounts without one. */
+  label: string | null;
+  locationId: number | null;
   visibleCount: number;
   isVacant: boolean;
   latestHousehold: HouseholdGroup<Resident> | null;
@@ -125,9 +125,9 @@ interface ResidentRow extends Resident {
 
 type Row = GroupRow | ResidentRow;
 
-interface AddAtAddressContext {
-  addressLabel: string;
-  address: Address;
+interface AddAtLocationContext {
+  locationLabel: string;
+  locationId: number;
   previousEndDate: string | null;
 }
 
@@ -140,7 +140,7 @@ const Residents: React.FC = () => {
   const [cardsOfResident, setCardsOfResident] = useState<Resident | null>(null);
   // The card that is being switched on or off
   const [switchingRfid, setSwitchingRfid] = useState<string | null>(null);
-  const [addressOptions, setAddressOptions] = useState<Address[]>([]);
+  const [locations, setLocations] = useState<Location[]>([]);
   const [loading, setLoading] = useState(true);
   const [showPastResidents, setShowPastResidents] = useState(false);
 
@@ -148,16 +148,16 @@ const Residents: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editingResident, setEditingResident] = useState<Resident | null>(null);
-  const [addAtAddress, setAddAtAddress] = useState<AddAtAddressContext | null>(null);
+  const [addAtLocation, setAddAtLocation] = useState<AddAtLocationContext | null>(null);
   const [form] = Form.useForm<ResidentFormValues>();
 
   // Add household member modal
-  const [addingMemberTo, setAddingMemberTo] = useState<{ household: HouseholdGroup<Resident>; addressLabel: string } | null>(null);
+  const [addingMemberTo, setAddingMemberTo] = useState<{ household: HouseholdGroup<Resident>; locationLabel: string } | null>(null);
   const [savingMember, setSavingMember] = useState(false);
   const [memberForm] = Form.useForm<HouseholdMemberFormValues>();
 
   // Terminate residency modal
-  const [terminating, setTerminating] = useState<{ household: HouseholdGroup<Resident>; addressLabel: string } | null>(null);
+  const [terminating, setTerminating] = useState<{ household: HouseholdGroup<Resident>; locationLabel: string } | null>(null);
   const [savingTermination, setSavingTermination] = useState(false);
   const [terminationForm] = Form.useForm<TerminationFormValues>();
 
@@ -167,10 +167,6 @@ const Residents: React.FC = () => {
   const [collapsedKeys, setCollapsedKeys] = useState<Set<string>>(new Set());
 
   const roles = Form.useWatch("roles", form);
-  const street = Form.useWatch("street_name", form);
-  const houseNumber = Form.useWatch("house_number", form);
-  const zipCode = Form.useWatch("zip_code", form);
-  const city = Form.useWatch("city", form);
 
   const fetchResidents = useCallback(async () => {
     try {
@@ -186,15 +182,14 @@ const Residents: React.FC = () => {
     }
   }, [message]);
 
-  const fetchAddressOptions = useCallback(async () => {
+  const fetchLocations = useCallback(async () => {
     try {
-      const response = await fetch(`${API_BASE_URL}/residents/address-options`, { credentials: "include" });
-      if (response.ok) setAddressOptions(await response.json());
+      setLocations(await getLocations());
     } catch (error) {
-      // The suggestions are a help, the form works without them.
-      console.error("Failed to load the addresses:", error);
+      console.error("Failed to load the locations:", error);
+      message.error("Failed to load the locations.");
     }
-  }, []);
+  }, [message]);
 
   const fetchCards = useCallback(async () => {
     try {
@@ -208,38 +203,30 @@ const Residents: React.FC = () => {
 
   useEffect(() => {
     fetchResidents();
-    fetchAddressOptions();
+    fetchLocations();
     fetchCards();
-  }, [fetchResidents, fetchAddressOptions, fetchCards]);
+  }, [fetchResidents, fetchLocations, fetchCards]);
 
-  const showResidentModal = (resident: Resident | null = null, atAddress: AddAtAddressContext | null = null) => {
+  const showResidentModal = (resident: Resident | null = null, atLocation: AddAtLocationContext | null = null) => {
     setEditingResident(resident);
-    setAddAtAddress(atAddress);
+    setAddAtLocation(atLocation);
     form.resetFields();
     if (resident) {
       form.setFieldsValue({
         full_name: resident.full_name,
         email: resident.email,
         roles: resident.roles ?? [],
-        street_name: resident.street_name ?? undefined,
-        house_number: resident.house_number ?? undefined,
-        house_number_suffix: resident.house_number_suffix ?? undefined,
-        zip_code: resident.zip_code ?? undefined,
-        city: resident.city ?? undefined,
+        location_id: resident.location_id ?? undefined,
         residency_start_date: resident.residency_start_date ? dayjs(resident.residency_start_date) : null,
       });
-    } else if (atAddress) {
-      const dayAfterPrev = atAddress.previousEndDate ? dayjs(atAddress.previousEndDate).add(1, "day") : dayjs();
+    } else if (atLocation) {
+      const dayAfterPrev = atLocation.previousEndDate ? dayjs(atLocation.previousEndDate).add(1, "day") : dayjs();
       const defaultStart = dayAfterPrev.isAfter(dayjs(), "day") ? dayAfterPrev : dayjs().isAfter(dayAfterPrev, "day") ? dayjs() : dayAfterPrev;
       form.setFieldsValue({
         full_name: "",
         email: "",
         roles: ["resident"],
-        street_name: atAddress.address.street_name ?? undefined,
-        house_number: atAddress.address.house_number ?? undefined,
-        house_number_suffix: atAddress.address.house_number_suffix ?? undefined,
-        zip_code: atAddress.address.zip_code ?? undefined,
-        city: atAddress.address.city ?? undefined,
+        location_id: atLocation.locationId,
         residency_start_date: defaultStart,
       });
     } else {
@@ -267,11 +254,7 @@ const Residents: React.FC = () => {
       roles: values.roles,
       ...(isResident
         ? {
-            street_name: values.street_name,
-            house_number: values.house_number,
-            house_number_suffix: values.house_number_suffix || null,
-            zip_code: values.zip_code,
-            city: values.city,
+            location_id: values.location_id,
             ...(values.residency_start_date
               ? { residency_start_date: values.residency_start_date.format("YYYY-MM-DD") }
               : {}),
@@ -293,7 +276,7 @@ const Residents: React.FC = () => {
         message.success(editingResident ? "Resident updated" : "Resident invited");
         setIsModalOpen(false);
         fetchResidents();
-        fetchAddressOptions();
+        fetchLocations();
       } else {
         try {
           const errorData = await response.json();
@@ -310,9 +293,9 @@ const Residents: React.FC = () => {
     }
   };
 
-  const openAddMemberModal = (household: HouseholdGroup<Resident>, addressLabel: string) => {
+  const openAddMemberModal = (household: HouseholdGroup<Resident>, locationLabel: string) => {
     memberForm.resetFields();
-    setAddingMemberTo({ household, addressLabel });
+    setAddingMemberTo({ household, locationLabel });
   };
 
   const handleAddMember = async () => {
@@ -351,12 +334,12 @@ const Residents: React.FC = () => {
     }
   };
 
-  const openTerminateModal = (household: HouseholdGroup<Resident>, addressLabel: string) => {
+  const openTerminateModal = (household: HouseholdGroup<Resident>, locationLabel: string) => {
     terminationForm.resetFields();
     terminationForm.setFieldsValue({
       end_date: household.end_date ? dayjs(household.end_date) : dayjs(),
     });
-    setTerminating({ household, addressLabel });
+    setTerminating({ household, locationLabel });
   };
 
   const submitTermination = async (endDate: string | null) => {
@@ -462,7 +445,7 @@ const Residents: React.FC = () => {
   };
 
   const { rows, visibleResidentCount, pastResidentCount } = useMemo(() => {
-    const allGroups = groupByAddress(residents);
+    const allGroups = groupByLocation(residents);
     let pastCount = 0;
     let visibleCount = 0;
     const builtRows: GroupRow[] = [];
@@ -472,7 +455,7 @@ const Residents: React.FC = () => {
       pastCount += groupPastMembers.length;
 
       const baseMembers =
-        group.address === null || showPastResidents
+        group.label === null || showPastResidents
           ? group.members
           : group.activeOrUpcomingHouseholds.flatMap((h) => h.members);
 
@@ -480,9 +463,9 @@ const Residents: React.FC = () => {
         ? baseMembers.filter((resident) => statusFilter.includes(resident.status.toUpperCase()))
         : baseMembers;
 
-      const isVacant = group.address !== null && group.activeOrUpcomingHouseholds.length === 0 && group.endedHouseholds.length > 0;
+      const isVacant = group.label !== null && group.activeOrUpcomingHouseholds.length === 0 && group.endedHouseholds.length > 0;
 
-      // Hide groups with no visible members unless the address is vacant (so a new resident can be added)
+      // Hide groups with no visible members unless the location is vacant (so a new resident can be added)
       // and no status filter is actively narrowing the list.
       if (shownMembers.length === 0 && !(isVacant && !statusFilter?.length)) {
         continue;
@@ -490,10 +473,10 @@ const Residents: React.FC = () => {
 
       visibleCount += shownMembers.length;
       builtRows.push({
-        key: `address:${group.key}`,
+        key: `location:${group.key}`,
         isGroup: true as const,
-        address: group.address,
-        sampleAddress: group.sampleAddress,
+        label: group.label,
+        locationId: group.location?.id ?? null,
         visibleCount: shownMembers.length,
         isVacant,
         latestHousehold: group.latestHousehold,
@@ -505,11 +488,8 @@ const Residents: React.FC = () => {
   }, [residents, statusFilter, showPastResidents]);
 
   const expandedRowKeys = rows.map((row) => row.key).filter((key) => !collapsedKeys.has(key));
-  const suggestions = addressSuggestions(addressOptions, { street_name: street, house_number: houseNumber, zip_code: zipCode, city });
   const editingHouseholdMember = editingResident != null && editingResident.household_id != null && !editingResident.is_main_member;
-  const addressLocked = editingHouseholdMember || addAtAddress !== null;
-  const toOptions = (values: string[]) => values.map((value) => ({ value }));
-  const matchesInput = (input: string, option?: { value: string }) => (option?.value ?? "").toLowerCase().includes(input.toLowerCase());
+  const locationLocked = editingHouseholdMember || addAtLocation !== null;
   const groupCell = (record: Row, colSpan: number) => (record.isGroup ? { colSpan } : {});
   const hiddenCell = (record: Row) => (record.isGroup ? { colSpan: 0 } : {});
 
@@ -517,18 +497,18 @@ const Residents: React.FC = () => {
     const latest = record.latestHousehold;
     const hasEndDate = latest?.end_date != null;
     const canAddHouseholdMember =
-      record.address !== null && latest != null && latest.household_id != null && latest.state !== "ended";
+      record.label !== null && latest != null && latest.household_id != null && latest.state !== "ended";
     const canTerminate =
-      record.address !== null && latest != null && latest.household_id != null && !hasEndDate;
+      record.label !== null && latest != null && latest.household_id != null && !hasEndDate;
     const canEditEndDate =
-      record.address !== null && latest != null && latest.household_id != null && hasEndDate && latest.state !== "ended";
-    const canAddNewResident = record.address !== null && hasEndDate;
+      record.label !== null && latest != null && latest.household_id != null && hasEndDate && latest.state !== "ended";
+    const canAddNewResident = record.label !== null && hasEndDate;
 
     return (
       <Flex align="center" justify="space-between" wrap gap={8}>
         <Flex align="center" gap={8} wrap>
           <HomeOutlined style={{ color: token.colorPrimary }} />
-          <Text strong>{record.address ?? "No address"}</Text>
+          <Text strong>{record.label ?? "No location"}</Text>
           {record.isVacant ? (
             <Tag>
               {latest?.end_date ? `Vacant since ${formatDate(latest.end_date)}` : "Vacant"}
@@ -542,14 +522,14 @@ const Residents: React.FC = () => {
             <Tag color="warning">Ends {formatDate(latest.end_date)}</Tag>
           )}
         </Flex>
-        {record.address !== null && (
+        {record.label !== null && (
           <Flex align="center" gap={8} wrap onClick={(event) => event.stopPropagation()}>
             {canAddHouseholdMember && latest && (
               <Button
                 size="small"
                 icon={<UsergroupAddOutlined />}
-                aria-label={`Add household member at ${record.address}`}
-                onClick={() => openAddMemberModal(latest, record.address!)}
+                aria-label={`Add household member at ${record.label}`}
+                onClick={() => openAddMemberModal(latest, record.label!)}
               >
                 Add household member
               </Button>
@@ -559,8 +539,8 @@ const Residents: React.FC = () => {
                 size="small"
                 danger
                 icon={<StopOutlined />}
-                aria-label={`Terminate residency at ${record.address}`}
-                onClick={() => openTerminateModal(latest, record.address!)}
+                aria-label={`Terminate residency at ${record.label}`}
+                onClick={() => openTerminateModal(latest, record.label!)}
               >
                 Terminate residency
               </Button>
@@ -569,8 +549,8 @@ const Residents: React.FC = () => {
               <Button
                 size="small"
                 icon={<CalendarOutlined />}
-                aria-label={`Edit end date at ${record.address}`}
-                onClick={() => openTerminateModal(latest, record.address!)}
+                aria-label={`Edit end date at ${record.label}`}
+                onClick={() => openTerminateModal(latest, record.label!)}
               >
                 Edit end date
               </Button>
@@ -580,11 +560,11 @@ const Residents: React.FC = () => {
                 size="small"
                 type="primary"
                 icon={<UserAddOutlined />}
-                aria-label={`Add new resident at ${record.address}`}
+                aria-label={`Add new resident at ${record.label}`}
                 onClick={() =>
                   showResidentModal(null, {
-                    addressLabel: record.address!,
-                    address: record.sampleAddress,
+                    locationLabel: record.label!,
+                    locationId: record.locationId!,
                     previousEndDate: latest.end_date,
                   })
                 }
@@ -792,8 +772,8 @@ const Residents: React.FC = () => {
         title={
           editingResident
             ? "Edit resident"
-            : addAtAddress
-              ? `Add new resident at ${addAtAddress.addressLabel}`
+            : addAtLocation
+              ? `Add new resident at ${addAtLocation.locationLabel}`
               : "Add resident"
         }
         open={isModalOpen}
@@ -819,9 +799,9 @@ const Residents: React.FC = () => {
             name="roles"
             label="Roles"
             rules={[{ type: "array", min: 1, message: "Choose at least one role" }]}
-            extra="A resident has an address and can charge. A manager can use this portal."
+            extra="A resident lives at a location and can charge. A manager can use this portal."
           >
-            <Checkbox.Group options={ROLES} disabled={editingHouseholdMember || addAtAddress !== null} />
+            <Checkbox.Group options={ROLES} disabled={editingHouseholdMember || addAtLocation !== null} />
           </Form.Item>
           {roles?.includes("resident") && (
             <>
@@ -834,8 +814,8 @@ const Residents: React.FC = () => {
                     : [{ required: true, message: "Please select a start date" }]
                 }
                 extra={
-                  addAtAddress?.previousEndDate
-                    ? `Must be after the previous residency's end date (${formatDate(addAtAddress.previousEndDate)}).`
+                  addAtLocation?.previousEndDate
+                    ? `Must be after the previous residency's end date (${formatDate(addAtLocation.previousEndDate)}).`
                     : "Charging is enabled starting on this date."
                 }
               >
@@ -845,40 +825,24 @@ const Residents: React.FC = () => {
                   disabled={editingHouseholdMember}
                   disabledDate={(current) =>
                     Boolean(
-                      addAtAddress?.previousEndDate &&
+                      addAtLocation?.previousEndDate &&
                         current &&
-                        !current.isAfter(dayjs(addAtAddress.previousEndDate), "day"),
+                        !current.isAfter(dayjs(addAtLocation.previousEndDate), "day"),
                     )
                   }
                 />
               </Form.Item>
-              <Form.Item name="street_name" label="Street name" rules={[{ required: true, message: "Please enter street name" }]}>
-                <AutoComplete options={toOptions(suggestions.street_name)} filterOption={matchesInput} disabled={addressLocked} />
+              <Form.Item
+                name="location_id"
+                label="Location"
+                rules={[{ required: true, message: "Please choose a location" }]}
+                extra="Locations are maintained on the Locations page."
+              >
+                <LocationSelect locations={locations} disabled={locationLocked} />
               </Form.Item>
-              <Flex gap={12}>
-                <Form.Item
-                  name="house_number"
-                  label="House number"
-                  rules={[{ required: true, message: "Please enter house number" }]}
-                  style={{ flex: 1 }}
-                >
-                  <AutoComplete options={toOptions(suggestions.house_number)} filterOption={matchesInput} disabled={addressLocked} />
-                </Form.Item>
-                <Form.Item name="house_number_suffix" label="Suffix" style={{ flex: 1 }}>
-                  <AutoComplete options={toOptions(suggestions.house_number_suffix)} filterOption={matchesInput} disabled={addressLocked} />
-                </Form.Item>
-              </Flex>
-              <Flex gap={12}>
-                <Form.Item name="zip_code" label="Zip code" rules={[{ required: true, message: "Please enter zip code" }]} style={{ flex: 1 }}>
-                  <AutoComplete options={toOptions(suggestions.zip_code)} filterOption={matchesInput} disabled={addressLocked} />
-                </Form.Item>
-                <Form.Item name="city" label="City" rules={[{ required: true, message: "Please enter city" }]} style={{ flex: 1 }}>
-                  <AutoComplete options={toOptions(suggestions.city)} filterOption={matchesInput} disabled={addressLocked} />
-                </Form.Item>
-              </Flex>
               {editingHouseholdMember && (
                 <Typography.Paragraph type="secondary">
-                  A household member lives in the household of the main member. Change the main member's address to move the whole household.
+                  A household member lives in the household of the main member. Change the main member's location to move the whole household.
                 </Typography.Paragraph>
               )}
             </>
@@ -888,7 +852,7 @@ const Residents: React.FC = () => {
 
       {/* Add household member modal */}
       <Modal
-        title={addingMemberTo ? `Add household member at ${addingMemberTo.addressLabel}` : "Add household member"}
+        title={addingMemberTo ? `Add household member at ${addingMemberTo.locationLabel}` : "Add household member"}
         open={addingMemberTo !== null}
         onOk={handleAddMember}
         okText="Send invitation"
@@ -897,7 +861,7 @@ const Residents: React.FC = () => {
         destroyOnHidden
       >
         <Typography.Paragraph type="secondary">
-          They join this household at <strong>{addingMemberTo?.addressLabel}</strong> and can charge with their own cards.
+          They join this household at <strong>{addingMemberTo?.locationLabel}</strong> and can charge with their own cards.
           {addingMemberTo?.household.mainMember
             ? ` Invoices and updates still go to ${addingMemberTo.household.mainMember.full_name}.`
             : ""}
@@ -917,8 +881,8 @@ const Residents: React.FC = () => {
         title={
           terminating
             ? terminating.household.end_date
-              ? `Edit end date for ${terminating.addressLabel}`
-              : `Terminate residency at ${terminating.addressLabel}`
+              ? `Edit end date for ${terminating.locationLabel}`
+              : `Terminate residency at ${terminating.locationLabel}`
             : "Terminate residency"
         }
         open={terminating !== null}

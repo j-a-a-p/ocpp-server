@@ -1,9 +1,9 @@
 from fastapi import APIRouter, HTTPException, Response, Depends
 from sqlalchemy.orm import Session
-from schemas import ResidentResponse, ResidentCreate, ResidentUpdate, HouseholdMemberCreate, AddressOption
+from schemas import ResidentResponse, ResidentCreate, ResidentUpdate, HouseholdMemberCreate
 from crud import (
     get_residents, get_resident, update_resident, create_invited_resident,
-    normalize_address, get_address_options, get_household_members,
+    get_location, get_household_members,
     count_other_active_managers, check_household_date_conflict,
 )
 from dependencies import get_db_dependency, require_manager, require_resident
@@ -24,7 +24,7 @@ def invite_account(
     email: str,
     full_name: str,
     roles,
-    address=None,
+    location_id=None,
     household_id=None,
     is_main_member: bool = False,
     start_date=None,
@@ -36,7 +36,7 @@ def invite_account(
     invite_token, expires_at = generate_invitation_token()
     new_resident = create_invited_resident(
         db, full_name, email, roles, invite_token, expires_at,
-        address=address, household_id=household_id, is_main_member=is_main_member, start_date=start_date,
+        location_id=location_id, household_id=household_id, is_main_member=is_main_member, start_date=start_date,
     )
 
     try:
@@ -61,17 +61,6 @@ def read_residents(
 
 # The fixed paths come before /{resident_id}, which would otherwise try to read them as an id.
 
-@router.get("/address-options", response_model=list[AddressOption])
-def read_address_options(
-    db: Session = Depends(get_db_dependency),
-    _: Resident = Depends(require_manager)
-):
-    """The distinct addresses in use, for the drop downs of the invite form. Requires the manager role."""
-    return [
-        AddressOption(street_name=street, house_number=number, house_number_suffix=suffix, zip_code=zip_code, city=city)
-        for street, number, suffix, zip_code, city in get_address_options(db)
-    ]
-
 @router.get("/household-members", response_model=list[ResidentResponse])
 def read_household_members(
     db: Session = Depends(get_db_dependency),
@@ -86,12 +75,12 @@ def invite_household_member(
     db: Session = Depends(get_db_dependency),
     resident: Resident = Depends(require_resident)
 ):
-    """A main member invites a member of the household. The member joins the same household (address and dates)
+    """A main member invites a member of the household. The member joins the same household (location and dates)
     and can charge, but cannot invite anyone themselves."""
     if not resident.is_main_member:
         raise HTTPException(status_code=403, detail="A household member cannot invite other household members")
-    if not resident.household or not resident.household.has_address():
-        raise HTTPException(status_code=400, detail="Your address is not known yet, ask a manager to add it")
+    if not resident.household:
+        raise HTTPException(status_code=400, detail="Your household is not known yet, ask a manager to add it")
     if resident.household.state_on(local_today()) == "ended":
         raise HTTPException(status_code=403, detail="Your residency has ended")
 
@@ -122,20 +111,19 @@ def create_new_resident(
     if db.query(Resident).filter(Resident.email == resident.email).first():
         raise HTTPException(status_code=400, detail="Resident with this email already exists")
 
-    address = None
+    location_id = None
     start_date = None
     if Role.RESIDENT in resident.roles:
-        address = normalize_address(
-            db, resident.street_name, resident.house_number, resident.house_number_suffix,
-            resident.zip_code, resident.city,
-        )
+        location_id = resident.location_id
+        if not get_location(db, location_id):
+            raise HTTPException(status_code=404, detail="Location not found")
         start_date = resident.residency_start_date
-        conflict = check_household_date_conflict(db, address, start_date, None)
+        conflict = check_household_date_conflict(db, location_id, start_date, None)
         if conflict:
             raise HTTPException(status_code=409, detail=conflict)
     return invite_account(
         db, resident.email, resident.full_name, resident.roles,
-        address=address, is_main_member=address is not None, start_date=start_date,
+        location_id=location_id, is_main_member=location_id is not None, start_date=start_date,
     )
 
 @router.put("/{resident_id}", response_model=ResidentResponse)
@@ -145,7 +133,7 @@ def update_existing_resident(
     db: Session = Depends(get_db_dependency),
     _: Resident = Depends(require_manager)
 ):
-    """Change the name, roles, address and residency start date of an account. Requires the manager role."""
+    """Change the name, roles, location and residency start date of an account. Requires the manager role."""
     resident = get_resident(db, resident_id)
     if not resident:
         raise HTTPException(status_code=404, detail="Resident not found")
@@ -169,17 +157,14 @@ def update_existing_resident(
         raise HTTPException(status_code=409, detail="This resident still has household members, remove their access first")
 
     if Role.RESIDENT in new_roles:
-        address = normalize_address(
-            db, update.street_name, update.house_number, update.house_number_suffix,
-            update.zip_code, update.city,
-        )
+        if not get_location(db, update.location_id):
+            raise HTTPException(status_code=404, detail="Location not found")
         if resident.household is None:
             start_date = update.residency_start_date or local_today()
-            conflict = check_household_date_conflict(db, address, start_date, None)
+            conflict = check_household_date_conflict(db, update.location_id, start_date, None)
             if conflict:
                 raise HTTPException(status_code=409, detail=conflict)
-            household = Household(start_date=start_date, end_date=None)
-            household.set_address(address)
+            household = Household(location_id=update.location_id, start_date=start_date, end_date=None)
             db.add(household)
             db.flush()
             resident.household_id = household.id
@@ -188,12 +173,12 @@ def update_existing_resident(
             household = resident.household
             new_start = update.residency_start_date if update.residency_start_date is not None else household.start_date
             conflict = check_household_date_conflict(
-                db, address, new_start, household.end_date, exclude_household_id=household.id,
+                db, update.location_id, new_start, household.end_date, exclude_household_id=household.id,
             )
             if conflict:
                 status_code = 400 if "cannot be before" in conflict else 409
                 raise HTTPException(status_code=status_code, detail=conflict)
-            household.set_address(address)
+            household.location_id = update.location_id
             household.start_date = new_start
     else:
         old_household = resident.household

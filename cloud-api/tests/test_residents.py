@@ -1,5 +1,7 @@
-"""Managing residents: inviting, activating, roles, addresses, households and residency lifecycle."""
+"""Managing residents: inviting, activating, roles, locations, households and residency lifecycle."""
 from datetime import date, datetime, timedelta
+
+import pytest
 
 import invite
 from conftest import INVITE_URL
@@ -12,7 +14,15 @@ def reload(db, resident_id) -> Resident:
     return db.get(Resident, resident_id)
 
 
-HOME = {"street_name": "Hoofdstraat", "house_number": "12", "zip_code": "1234 AB", "city": "Utrecht"}
+# The location Hoofdstraat 12. Its id is known once the test has started, see the fixture below.
+HOME = {"location_id": None}
+
+
+@pytest.fixture(autouse=True)
+def home(make_location):
+    location = make_location("Hoofdstraat", "12", zip_code="1234 AB", city="Utrecht")
+    HOME["location_id"] = location.id
+    return location
 
 
 def new_resident(
@@ -20,12 +30,12 @@ def new_resident(
     full_name="Dave Dee",
     roles=("resident",),
     residency_start_date="2026-01-01",
-    **address,
+    **fields,
 ) -> dict:
-    """The body of an invitation. A resident gets the address of HOME and a start date unless overridden."""
+    """The body of an invitation. A resident gets the location HOME and a start date unless overridden."""
     body = {"full_name": full_name, "email": email, "roles": list(roles)}
     if "resident" in roles:
-        body.update({**HOME, "residency_start_date": residency_start_date, **address})
+        body.update({**HOME, "residency_start_date": residency_start_date, **fields})
     return body
 
 
@@ -36,7 +46,6 @@ class TestAccess:
         assert client.post("/residents/", json=new_resident()).status_code == 401
         assert client.put("/residents/1", json={"full_name": "A", "roles": ["manager"]}).status_code == 401
         assert client.post("/residents/1/send-invitation").status_code == 401
-        assert client.get("/residents/address-options").status_code == 401
         assert client.get("/residents/household-members").status_code == 401
         assert client.post("/residents/household-members", json={"full_name": "A", "email": "a@example.com"}).status_code == 401
 
@@ -48,7 +57,6 @@ class TestAccess:
         assert only_resident.post("/residents/", json=new_resident()).status_code == 403
         assert only_resident.put("/residents/1", json={"full_name": "A", "roles": ["manager"]}).status_code == 403
         assert only_resident.post("/residents/1/send-invitation").status_code == 403
-        assert only_resident.get("/residents/address-options").status_code == 403
 
     def test_a_manager_who_is_not_a_resident_can_manage_residents(self, login_as, make_resident):
         manager = login_as(make_resident(email="boss@example.com", roles="manager"))
@@ -63,7 +71,7 @@ class TestAccess:
 
 
 class TestListing:
-    def test_lists_residents_with_their_status_roles_and_address(self, user, me, make_resident):
+    def test_lists_residents_with_their_status_roles_and_location(self, user, me, make_resident):
         make_resident(
             email="new@example.com", full_name="New One", status=ResidentStatus.INVITED, roles="resident",
             street_name="Kerkstraat", house_number="3", house_number_suffix="A",
@@ -77,11 +85,10 @@ class TestListing:
         assert by_email["me@example.com"]["status"] == "active"
         assert by_email["me@example.com"]["roles"] == ["manager", "resident"]
         assert by_email["new@example.com"]["roles"] == ["resident"]
-        assert by_email["new@example.com"]["street_name"] == "Kerkstraat"
-        assert by_email["new@example.com"]["house_number"] == "3"
-        assert by_email["new@example.com"]["house_number_suffix"] == "A"
-        assert by_email["new@example.com"]["zip_code"] is None
-        assert by_email["new@example.com"]["city"] is None
+        location = by_email["new@example.com"]["location"]
+        assert by_email["new@example.com"]["location_id"] == location["id"]
+        assert (location["street_name"], location["house_number"], location["house_number_suffix"]) == ("Kerkstraat", "3", "A")
+        assert location["label"] == "Kerkstraat 3 A"
         assert by_email["me@example.com"]["household_head_id"] is None
 
     def test_pagination(self, user, make_resident):
@@ -257,51 +264,50 @@ class TestInvitationMailFollowsTheRoles:
         assert user.post("/residents/9999/send-invitation").status_code == 404
 
 
-class TestRolesAndAddressOfAnInvitation:
-    def test_a_resident_is_invited_with_an_address(self, user, db):
-        response = user.post("/residents/", json=new_resident(street_name="Hoofdstraat", house_number="12", house_number_suffix="A"))
+class TestRolesAndLocationOfAnInvitation:
+    def test_a_resident_is_invited_at_a_location(self, user, db, make_location):
+        unit = make_location("Hoofdstraat", "12", "A", description="Unit B")
+
+        response = user.post("/residents/", json=new_resident(location_id=unit.id))
 
         body = response.json()
         assert body["roles"] == ["resident"]
-        assert (body["street_name"], body["house_number"], body["house_number_suffix"], body["zip_code"], body["city"]) == ("Hoofdstraat", "12", "A", "1234 AB", "Utrecht")
+        assert body["location_id"] == unit.id
+        assert body["location"]["label"] == "Hoofdstraat 12 A, Unit B"
         stored = db.query(Resident).filter_by(email="dave@example.com").one()
         assert stored.roles == "resident"
         assert stored.household_head_id is None
+        assert stored.household.location_id == unit.id
 
-    def test_the_suffix_is_optional(self, user):
-        response = user.post("/residents/", json=new_resident())
+    def test_a_location_can_be_just_a_description(self, user, make_location):
+        unit = make_location(description="Unit A")
+
+        response = user.post("/residents/", json=new_resident(location_id=unit.id))
 
         assert response.status_code == 200
-        assert response.json()["house_number_suffix"] is None
+        assert response.json()["location"]["label"] == "Unit A"
 
-    def test_an_empty_suffix_is_stored_as_nothing(self, user):
-        response = user.post("/residents/", json={**new_resident(), "house_number_suffix": "  "})
+    def test_a_resident_needs_a_location_that_exists(self, user, outbox):
+        no_location = user.post("/residents/", json={"full_name": "A", "email": "a@example.com", "roles": ["resident"], "residency_start_date": "2026-01-01"})
+        unknown = user.post("/residents/", json=new_resident(location_id=9999))
 
-        assert response.json()["house_number_suffix"] is None
-
-    def test_a_resident_needs_a_street_a_number_a_zip_code_and_a_city(self, user, outbox):
-        no_street = user.post("/residents/", json={"full_name": "A", "email": "a@example.com", "roles": ["resident"], "house_number": "1", "zip_code": "1234 AB", "city": "Utrecht"})
-        no_zip = user.post("/residents/", json={"full_name": "A", "email": "a@example.com", "roles": ["resident"], "street_name": "Hoofdstraat", "house_number": "1", "city": "Utrecht"})
-        no_city = user.post("/residents/", json={"full_name": "A", "email": "a@example.com", "roles": ["resident"], "street_name": "Hoofdstraat", "house_number": "1", "zip_code": "1234 AB"})
-        blank = user.post("/residents/", json={"full_name": "A", "email": "a@example.com", "roles": ["resident"], "street_name": " ", "house_number": "1", "zip_code": "1234 AB", "city": " "})
-
-        assert no_street.status_code == no_zip.status_code == no_city.status_code == blank.status_code == 422
+        assert no_location.status_code == 422
+        assert unknown.status_code == 404
         assert outbox == []
 
-    def test_a_manager_who_is_not_a_resident_needs_no_address(self, user, db):
+    def test_a_manager_who_is_not_a_resident_needs_no_location(self, user, db):
         response = user.post("/residents/", json=new_resident(email="boss@example.com", roles=("manager",)))
 
         assert response.status_code == 200
         assert response.json()["roles"] == ["manager"]
-        assert response.json()["street_name"] is None
+        assert response.json()["location"] is None
+        assert response.json()["location_id"] is None
 
-    def test_an_address_is_not_stored_for_an_account_that_is_not_a_resident(self, user):
+    def test_a_location_is_not_used_for_an_account_that_is_not_a_resident(self, user, db):
         response = user.post("/residents/", json={**new_resident(email="boss@example.com", roles=("manager",)), **HOME})
 
-        assert response.json()["street_name"] is None
-        assert response.json()["house_number"] is None
-        assert response.json()["zip_code"] is None
-        assert response.json()["city"] is None
+        assert response.json()["location_id"] is None
+        assert db.query(Household).filter_by(location_id=HOME["location_id"]).count() == 0
 
     def test_someone_can_be_manager_and_resident(self, user):
         response = user.post("/residents/", json=new_resident(roles=("resident", "manager")))
@@ -322,50 +328,10 @@ class TestRolesAndAddressOfAnInvitation:
 
         assert db.query(Resident).filter_by(email="dave@example.com").one().roles == "manager,resident"
 
-    def test_the_spelling_of_an_existing_street_is_reused(self, user, make_resident):
-        make_resident(
-            email="anna@example.com", roles="resident",
-            street_name="Hoofdstraat", house_number="12", house_number_suffix="A", zip_code="1234 AB", city="Utrecht",
-            residency_end_date=date(2025, 12, 31),
-        )
-
-        response = user.post("/residents/", json={
-            **new_resident(residency_start_date="2026-01-01"),
-            "street_name": "  hoofdstraat ", "house_number": "12", "house_number_suffix": "a", "zip_code": "1234 ab", "city": "utrecht",
-        })
-
-        body = response.json()
-        assert (body["street_name"], body["house_number"], body["house_number_suffix"], body["zip_code"], body["city"]) == ("Hoofdstraat", "12", "A", "1234 AB", "Utrecht")
-
     def test_a_resident_needs_a_residency_start_date(self, user, outbox):
         body = {"full_name": "A", "email": "a@example.com", "roles": ["resident"], **HOME}
         assert user.post("/residents/", json=body).status_code == 422
         assert outbox == []
-
-    def test_a_new_street_is_stored_as_typed_with_clean_spaces(self, user):
-        response = user.post("/residents/", json={**new_resident(), "street_name": "  Nieuwe   Dorpsstraat "})
-
-        assert response.json()["street_name"] == "Nieuwe Dorpsstraat"
-
-
-class TestAddressOptions:
-    def test_lists_each_address_once_in_order(self, user, make_resident):
-        make_resident(email="a@example.com", roles="resident", street_name="Kerkstraat", house_number="3")
-        make_resident(email="b@example.com", roles="resident", street_name="Hoofdstraat", house_number="12", house_number_suffix="A")
-        c = make_resident(email="c@example.com", roles="resident", street_name="Hoofdstraat", house_number="12")
-        make_resident(email="d@example.com", roles="resident", household_head_id=c.id)
-        make_resident(email="e@example.com", roles="manager")  # no address
-
-        options = user.get("/residents/address-options").json()
-
-        assert options == [
-            {"street_name": "Hoofdstraat", "house_number": "12", "house_number_suffix": None, "zip_code": None, "city": None},
-            {"street_name": "Hoofdstraat", "house_number": "12", "house_number_suffix": "A", "zip_code": None, "city": None},
-            {"street_name": "Kerkstraat", "house_number": "3", "house_number_suffix": None, "zip_code": None, "city": None},
-        ]
-
-    def test_is_empty_without_addresses(self, user):
-        assert user.get("/residents/address-options").json() == []
 
 
 class TestEditing:
@@ -373,30 +339,31 @@ class TestEditing:
         body = {
             "full_name": resident.full_name,
             "roles": resident.roles.split(","),
-            "street_name": resident.street_name,
-            "house_number": resident.house_number,
-            "house_number_suffix": resident.house_number_suffix,
-            "zip_code": resident.zip_code,
-            "city": resident.city,
+            "location_id": resident.location_id,
             **changes,
         }
         return client.put(f"/residents/{resident.id}", json=body)
 
-    def test_changes_the_name_and_the_address(self, user, make_resident, db):
+    def test_changes_the_name_and_the_location(self, user, make_resident, make_location, db):
         anna = make_resident(email="anna@example.com", roles="resident", **HOME)
+        kerkstraat = make_location("Kerkstraat", "3", "B")
 
-        response = self.edit(user, anna, full_name="Anna Anderson", street_name="Kerkstraat", house_number="3", house_number_suffix="B")
+        response = self.edit(user, anna, full_name="Anna Anderson", location_id=kerkstraat.id)
 
         assert response.status_code == 200
         stored = reload(db, anna.id)
         assert stored.full_name == "Anna Anderson"
-        assert (stored.street_name, stored.house_number, stored.house_number_suffix) == ("Kerkstraat", "3", "B")
+        assert stored.location_id == kerkstraat.id
+        assert response.json()["location"]["label"] == "Kerkstraat 3 B"
 
-    def test_an_existing_account_can_get_an_address(self, user, me, db):
+    def test_an_existing_resident_can_move_to_another_location(self, user, me, db):
         response = self.edit(user, me, **HOME)
 
         assert response.status_code == 200
-        assert reload(db, me.id).street_name == "Hoofdstraat"
+        assert reload(db, me.id).location_id == HOME["location_id"]
+
+    def test_the_location_must_exist(self, user, me):
+        assert self.edit(user, me, location_id=9999).status_code == 404
 
     def test_the_email_cannot_be_changed(self, user, make_resident, db):
         anna = make_resident(email="anna@example.com", roles="resident", street_name="Hoofdstraat", house_number="12")
@@ -408,7 +375,7 @@ class TestEditing:
     def test_an_unknown_resident(self, user):
         assert user.put("/residents/9999", json={"full_name": "A", "roles": ["manager"]}).status_code == 404
 
-    def test_becoming_a_resident_needs_an_address(self, user, make_resident):
+    def test_becoming_a_resident_needs_a_location(self, user, make_resident):
         boss = make_resident(email="boss@example.com", roles="manager")
 
         response = user.put(f"/residents/{boss.id}", json={"full_name": "Boss", "roles": ["manager", "resident"]})
@@ -423,9 +390,9 @@ class TestEditing:
         assert response.status_code == 200
         stored = reload(db, boss.id)
         assert stored.roles == "manager,resident"
-        assert stored.street_name == "Hoofdstraat"
+        assert stored.location_id == HOME["location_id"]
 
-    def test_no_longer_a_resident_clears_the_address(self, user, make_resident, db):
+    def test_no_longer_a_resident_has_no_location(self, user, make_resident, db):
         both = make_resident(email="both@example.com", roles="manager,resident", street_name="Hoofdstraat", house_number="12")
 
         response = user.put(f"/residents/{both.id}", json={"full_name": "Both", "roles": ["manager"]})
@@ -433,15 +400,16 @@ class TestEditing:
         assert response.status_code == 200
         stored = reload(db, both.id)
         assert stored.roles == "manager"
-        assert stored.address_of() == (None, None, None, None, None)
+        assert stored.location is None
 
-    def test_a_new_address_moves_the_household_along(self, user, make_resident, db):
+    def test_a_new_location_moves_the_household_along(self, user, make_resident, make_location, db):
         head = make_resident(email="head@example.com", roles="resident", **HOME)
         member = make_resident(email="member@example.com", roles="resident", household_head_id=head.id, **HOME)
+        kerkstraat = make_location("Kerkstraat", "3", "A", "5678 CD", "Amersfoort")
 
-        self.edit(user, head, street_name="Kerkstraat", house_number="3", house_number_suffix="A", zip_code="5678 CD", city="Amersfoort")
+        self.edit(user, head, location_id=kerkstraat.id)
 
-        assert reload(db, member.id).address_of() == ("Kerkstraat", "3", "A", "5678 CD", "Amersfoort")
+        assert reload(db, member.id).location_id == kerkstraat.id
 
     def test_a_resident_with_household_members_stays_a_resident(self, user, make_resident, db):
         head = make_resident(email="head@example.com", roles="manager,resident", street_name="Hoofdstraat", house_number="12")
@@ -452,20 +420,21 @@ class TestEditing:
         assert response.status_code == 409
         assert reload(db, head.id).roles == "manager,resident"
 
-    def test_a_household_member_can_only_be_renamed(self, user, make_resident, db):
+    def test_a_household_member_can_only_be_renamed(self, user, make_resident, make_location, db):
         head = make_resident(email="head@example.com", roles="resident", **HOME)
         member = make_resident(
             email="member@example.com", full_name="Old Name", roles="resident", household_head_id=head.id, **HOME,
         )
+        elsewhere = make_location("Elsewhere", "99")
 
-        renamed = self.edit(user, member, full_name="New Name", street_name="Elsewhere", house_number="99")
+        renamed = self.edit(user, member, full_name="New Name", location_id=elsewhere.id)
         promoted = self.edit(user, member, roles=["manager", "resident"])
 
         assert renamed.status_code == 200
         assert promoted.status_code == 400
         stored = reload(db, member.id)
         assert stored.full_name == "New Name"
-        assert (stored.street_name, stored.house_number) == ("Hoofdstraat", "12")
+        assert stored.location_id == HOME["location_id"]
         assert stored.roles == "resident"
 
 
@@ -521,10 +490,10 @@ class TestHouseholdMembers:
     def head(self, make_resident, **extra):
         return make_resident(
             email="head@example.com", full_name="Head", roles="resident",
-            **HOME, house_number_suffix="A", **extra,
+            street_name="Hoofdstraat", house_number="12", house_number_suffix="A", **extra,
         )
 
-    def test_a_resident_invites_a_household_member_at_their_own_address(self, login_as, make_resident, db, outbox):
+    def test_a_resident_invites_a_household_member_at_their_own_location(self, login_as, make_resident, db, outbox):
         head = self.head(make_resident)
 
         response = login_as(head).post("/residents/household-members", json={"full_name": "Bob", "email": "bob@example.com"})
@@ -533,31 +502,27 @@ class TestHouseholdMembers:
         body = response.json()
         assert body["roles"] == ["resident"]
         assert body["household_head_id"] == head.id
-        assert (body["street_name"], body["house_number"], body["house_number_suffix"], body["zip_code"], body["city"]) == ("Hoofdstraat", "12", "A", "1234 AB", "Utrecht")
+        assert body["location_id"] == head.location_id
+        assert body["location"]["label"] == "Hoofdstraat 12 A"
         assert body["status"] == "invited"
         stored = db.query(Resident).filter_by(email="bob@example.com").one()
         assert stored.invite_token
         assert [mail["recipient"] for mail in outbox] == ["bob@example.com"]
         assert f"{INVITE_URL}/activate?token={stored.invite_token}" in outbox[0]["body"]
 
-    def test_the_address_cannot_be_chosen_by_the_resident(self, login_as, make_resident):
+    def test_the_location_cannot_be_chosen_by_the_resident(self, login_as, make_resident, make_location):
         head = self.head(make_resident)
+        elsewhere = make_location("Elsewhere", "99")
 
         response = login_as(head).post("/residents/household-members", json={
-            "full_name": "Bob", "email": "bob@example.com", "street_name": "Elsewhere", "house_number": "99", "roles": ["manager"],
+            "full_name": "Bob", "email": "bob@example.com", "location_id": elsewhere.id, "roles": ["manager"],
         })
 
         assert response.status_code == 200
-        assert response.json()["street_name"] == "Hoofdstraat"
+        assert response.json()["location_id"] == head.location_id
         assert response.json()["roles"] == ["resident"]
 
     def test_a_manager_who_is_also_a_resident_can_invite_their_household(self, user, me, db):
-        me.household.street_name = "Hoofdstraat"
-        me.household.house_number = "12"
-        me.household.zip_code = "1234 AB"
-        me.household.city = "Utrecht"
-        db.commit()
-
         response = user.post("/residents/household-members", json={"full_name": "Bob", "email": "bob@example.com"})
 
         assert response.status_code == 200
@@ -583,8 +548,11 @@ class TestHouseholdMembers:
         assert response.status_code == 403
         assert outbox == []
 
-    def test_a_resident_without_a_known_address_cannot_invite_yet(self, login_as, make_resident, outbox):
-        resident = login_as(make_resident(email="head@example.com", roles="resident"))
+    def test_a_resident_without_a_household_cannot_invite_yet(self, login_as, make_resident, db, outbox):
+        head = make_resident(email="head@example.com", roles="resident")
+        head.household_id = None
+        db.commit()
+        resident = login_as(head)
 
         response = resident.post("/residents/household-members", json={"full_name": "Bob", "email": "bob@example.com"})
 
@@ -707,7 +675,7 @@ class TestResidencyLifecycle:
         assert second.status_code == 409
         assert "Terminate the current residency first" in second.json()["detail"]
 
-    def test_manager_adds_household_member_inheriting_address_and_dates(self, user, outbox):
+    def test_manager_adds_household_member_inheriting_location_and_dates(self, user, outbox):
         head = user.post("/residents/", json=new_resident(email="head@example.com", residency_start_date="2026-02-01")).json()
 
         member = user.post(
@@ -720,7 +688,7 @@ class TestResidencyLifecycle:
         assert body["household_id"] == head["household_id"]
         assert body["is_main_member"] is False
         assert body["household_head_id"] == head["id"]
-        assert body["street_name"] == "Hoofdstraat"
+        assert body["location_id"] == head["location_id"]
         assert body["residency_start_date"] == "2026-02-01"
         assert outbox[-1]["recipient"] == "partner@example.com"
 

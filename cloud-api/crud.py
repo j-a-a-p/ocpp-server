@@ -1,7 +1,7 @@
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import and_, or_
 from models import (
-    Household, Resident, ResidentStatus, Role, Card, RefusedCard,
+    Household, Location, Resident, ResidentStatus, Role, Card, RefusedCard,
     ChargingCost, ChargingProfile, ProfileType, ProfileStatus,
 )
 from schemas import CardBase, ChargingCostBase, ChargingProfileCreate, ChargingProfileUpdate
@@ -9,13 +9,12 @@ from tariff import tariff_at, to_local
 from datetime import datetime, date
 from typing import List, Optional
 
-# An address: (street name, house number, house number suffix, zip code, city). The suffix is optional.
-Address = tuple[Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]]
-EMPTY_ADDRESS: Address = (None, None, None, None, None)
-
 
 def _resident_query(db: Session):
-    return db.query(Resident).options(selectinload(Resident.household).selectinload(Household.members))
+    return db.query(Resident).options(
+        selectinload(Resident.household).selectinload(Household.members),
+        selectinload(Resident.household).selectinload(Household.location),
+    )
 
 
 def get_residents(db: Session, skip: int = 0, limit: int = 100):
@@ -42,14 +41,13 @@ def create_invited_resident(
     roles,
     invite_token: str,
     expires_at: datetime,
-    address: Optional[Address] = None,
+    location_id: Optional[int] = None,
     household_id: Optional[int] = None,
     is_main_member: bool = False,
     start_date: Optional[date] = None,
 ):
-    if household_id is None and address is not None:
-        household = Household(start_date=start_date, end_date=None)
-        household.set_address(address)
+    if household_id is None and location_id is not None:
+        household = Household(location_id=location_id, start_date=start_date, end_date=None)
         db.add(household)
         db.flush()
         household_id = household.id
@@ -70,113 +68,59 @@ def create_invited_resident(
     return get_resident(db, db_resident.id)
 
 
-def _clean_address_value(value: Optional[str]) -> Optional[str]:
-    """Trimmed, with single spaces. Empty becomes None."""
-    return " ".join((value or "").split()) or None
+def get_location(db: Session, location_id: int) -> Optional[Location]:
+    return db.query(Location).filter(Location.id == location_id).first()
 
 
-def _stored_spelling(db: Session, column, value: Optional[str]) -> Optional[str]:
-    """The spelling that is already in the database for this value, ignoring case. Otherwise the value itself."""
-    value = _clean_address_value(value)
-    if value is None:
-        return None
-    for (stored,) in db.query(column).filter(column.isnot(None)).distinct():
-        if stored.casefold() == value.casefold():
-            return stored
-    return value
+def get_locations(db: Session) -> list[Location]:
+    """All locations, by street, house number and description. Locations that are only a description come last."""
+    return sorted(db.query(Location).options(selectinload(Location.households)).all(), key=lambda location: location.sort_key)
 
 
-def normalize_address(
-    db: Session,
-    street_name: Optional[str],
-    house_number: Optional[str],
-    house_number_suffix: Optional[str],
-    zip_code: Optional[str],
-    city: Optional[str],
-) -> Address:
-    """Clean an address entered by hand and reuse the spelling that is already used, so that 'hoofdstraat' and
-    'Hoofdstraat' do not become two different streets."""
-    return (
-        _stored_spelling(db, Household.street_name, street_name),
-        _stored_spelling(db, Household.house_number, house_number),
-        _stored_spelling(db, Household.house_number_suffix, house_number_suffix),
-        _stored_spelling(db, Household.zip_code, zip_code),
-        _stored_spelling(db, Household.city, city),
-    )
+def find_location(db: Session, fields, exclude_location_id: Optional[int] = None) -> Optional[Location]:
+    """The other location with the same street, number, suffix and description (ignoring case), if there is one."""
+    identity = Location.identity_of(fields.street_name, fields.house_number, fields.house_number_suffix, fields.description)
+    query = db.query(Location)
+    if exclude_location_id is not None:
+        query = query.filter(Location.id != exclude_location_id)
+    return next((location for location in query.all() if location.identity == identity), None)
 
 
-def address_match_key(address: Address) -> Optional[tuple[str, str, str]]:
-    """Canonical identity of an address: street, house number, and optional suffix (case-insensitive)."""
-    street, number, suffix, _, _ = address
-    if not street:
-        return None
-    return (
-        street.strip().casefold(),
-        (number or "").strip().casefold(),
-        (suffix or "").strip().casefold(),
-    )
-
-
-def find_households_at_address(
-    db: Session,
-    address: Address,
-    exclude_household_id: Optional[int] = None,
-) -> list[Household]:
-    """All households living (or having lived) at the same street + house number + suffix."""
-    key = address_match_key(address)
-    if key is None:
-        return []
-    query = db.query(Household).filter(Household.street_name.isnot(None))
+def households_at_location(db: Session, location_id: int, exclude_household_id: Optional[int] = None) -> list[Household]:
+    """All households living (or having lived) at the location."""
+    query = db.query(Household).filter(Household.location_id == location_id)
     if exclude_household_id is not None:
         query = query.filter(Household.id != exclude_household_id)
-    return [h for h in query.all() if address_match_key(h.address_of()) == key]
+    return query.all()
 
 
 def check_household_date_conflict(
     db: Session,
-    address: Address,
+    location_id: int,
     start_date: Optional[date],
     end_date: Optional[date],
     exclude_household_id: Optional[int] = None,
 ) -> Optional[str]:
-    """Return a human-readable conflict message if [start_date, end_date] overlaps another household at the address."""
+    """Return a human-readable conflict message if [start_date, end_date] overlaps another household at the location."""
     if start_date is not None and end_date is not None and end_date < start_date:
         return "End date cannot be before start date"
 
-    others = find_households_at_address(db, address, exclude_household_id=exclude_household_id)
-    for other in others:
+    for other in households_at_location(db, location_id, exclude_household_id=exclude_household_id):
         s1, e1 = other.start_date, other.end_date
         s2, e2 = start_date, end_date
         overlaps = (e1 is None or s2 is None or s2 <= e1) and (e2 is None or s1 is None or s1 <= e2)
         if not overlaps:
             continue
         if e1 is None and e2 is None:
-            return "This address already has an active resident. Terminate the current residency first."
+            return "This location already has an active resident. Terminate the current residency first."
         if e1 is not None and s2 is not None and s2 <= e1 and (e2 is None or s1 is None or s1 <= e2):
             return f"Start date must be after the previous residency's end date ({e1.isoformat()})."
         if e2 is None and s1 is not None:
-            return f"Cannot clear end date because another residency starts on {s1.isoformat()} at this address."
+            return f"Cannot clear end date because another residency starts on {s1.isoformat()} at this location."
         if e2 is not None and s1 is not None and e2 >= s1:
             return f"End date must be before the next residency's start date ({s1.isoformat()})."
-        return "Residency dates overlap with another household at this address."
+        return "Residency dates overlap with another household at this location."
     return None
-
-
-def get_address_options(db: Session):
-    """The distinct addresses that are in use, for the drop downs of the invite form."""
-    return (
-        db.query(
-            Household.street_name, Household.house_number, Household.house_number_suffix,
-            Household.zip_code, Household.city,
-        )
-        .filter(Household.street_name.isnot(None))
-        .distinct()
-        .order_by(
-            Household.street_name, Household.house_number, Household.house_number_suffix,
-            Household.zip_code, Household.city,
-        )
-        .all()
-    )
 
 
 def count_other_active_managers(db: Session, resident_id: int) -> int:

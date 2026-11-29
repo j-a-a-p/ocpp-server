@@ -9,9 +9,16 @@ import { downloadYearlyReportPdf } from "./utils/yearlyReportPdf";
 // The PDF itself is tested in utils/yearlyReportPdf.test.ts; here only what the page hands to it.
 vi.mock("./utils/yearlyReportPdf", () => ({ downloadYearlyReportPdf: vi.fn() }));
 
-const HOME = { street_name: "Hoofdstraat", house_number: "12", house_number_suffix: null, zip_code: "3511 AB", city: "Utrecht" };
-const NEIGHBOUR = { street_name: "Hoofdstraat", house_number: "2", house_number_suffix: null, zip_code: "3511 AB", city: "Utrecht" };
-const NOWHERE = { street_name: null, house_number: null, house_number_suffix: null, zip_code: null, city: null };
+const place = (id: number, house_number: string, description: string | null = null) => ({
+  location_id: id,
+  location: {
+    id, street_name: "Hoofdstraat", house_number, house_number_suffix: null, zip_code: "3511 AB", city: "Utrecht", description,
+    label: ["Hoofdstraat " + house_number, description].filter(Boolean).join(", "),
+  },
+});
+const HOME = place(1, "12");
+const NEIGHBOUR = place(2, "2");
+const NOWHERE = { location_id: null, location: null };
 
 const charge = (
   id: number,
@@ -19,11 +26,11 @@ const charge = (
   created: string,
   final_energy_kwh: number,
   costs: number[] = [],
-  address: object = HOME,
+  where: object = HOME,
 ) => ({
   id, station_id: "CP1", rfid: "04AABBCC", created, final_energy_kwh, resident_name,
   total_cost: costs.reduce((sum, cost) => sum + cost, 0),
-  ...address,
+  ...where,
 });
 
 // Mid-month dates, so the month is the same in every timezone. Anna and Bob live together.
@@ -47,7 +54,7 @@ beforeEach(() => {
 });
 
 describe("Charges", () => {
-  it("summarizes per year and address, adding up the people who live there, newest year first", async () => {
+  it("summarizes per year and location, adding up the people who live there, newest year first", async () => {
     mockFetch({ "GET /charge-transactions/all": json(charges) });
 
     renderWithProviders(<Charges />);
@@ -59,7 +66,7 @@ describe("Charges", () => {
     ]);
   });
 
-  it("keeps the addresses apart, in order of street and house number, and puts charges without an address last", async () => {
+  it("keeps the locations apart, in order of street and house number, and puts charges without a location last", async () => {
     mockFetch({
       "GET /charge-transactions/all": json([
         charge(1, "Anna Anderson", "2026-11-05T12:00:00", 10, [3]),
@@ -71,25 +78,31 @@ describe("Charges", () => {
     renderWithProviders(<Charges />);
 
     await screen.findAllByText("2026");
-    expect(rowsOf("Yearly summaries").map(([, address, residents]) => [address, residents])).toEqual([
+    expect(rowsOf("Yearly summaries").map(([, location, residents]) => [location, residents])).toEqual([
       ["Hoofdstraat 2", "Carol Clark"],
       ["Hoofdstraat 12", "Anna Anderson"],
-      ["No address", "Dave Dee"],
+      ["No location", "Dave Dee"],
     ]);
   });
 
-  it("counts the same address once whatever the case or the zip code of the resident", async () => {
+  it("counts a location once and keeps the units at one address apart", async () => {
     mockFetch({
       "GET /charge-transactions/all": json([
         charge(1, "Anna Anderson", "2026-11-05T12:00:00", 10, [3]),
-        charge(2, "Bob Brown", "2026-11-06T12:00:00", 5, [1.5], { ...HOME, street_name: "hoofdstraat", zip_code: "3512 CD" }),
+        charge(2, "Bob Brown", "2026-11-06T12:00:00", 5, [1.5], HOME),
+        charge(3, "Carol Clark", "2026-11-07T12:00:00", 5, [1.5], place(3, "12", "Unit A")),
+        charge(4, "Dave Dee", "2026-11-08T12:00:00", 5, [1.5], place(4, "12", "Unit B")),
       ]),
     });
 
     renderWithProviders(<Charges />);
 
     await screen.findAllByText("2026");
-    expect(rowsOf("Yearly summaries")).toHaveLength(1);
+    expect(rowsOf("Yearly summaries").map(([, location, residents]) => [location, residents])).toEqual([
+      ["Hoofdstraat 12", "Anna Anderson, Bob Brown"],
+      ["Hoofdstraat 12, Unit A", "Carol Clark"],
+      ["Hoofdstraat 12, Unit B", "Dave Dee"],
+    ]);
   });
 
   it("shows thousands separators in the energy, the cost and the counts, but not in the year", async () => {
@@ -102,7 +115,7 @@ describe("Charges", () => {
     expect(rowsOf("Monthly charge data")).toEqual([["November '26", "Hoofdstraat 12", "Bob Brown", "12,345.68", "1", "€2,234.50"]]);
   });
 
-  it("makes the PDF report of the address and year of the row, with the same totals as the row", async () => {
+  it("makes the PDF report of the location and year of the row, with the same totals as the row", async () => {
     mockFetch({ "GET /charge-transactions/all": json(charges) });
     renderWithProviders(<Charges />);
     await screen.findAllByText("2026");
@@ -111,13 +124,13 @@ describe("Charges", () => {
 
     expect(downloadYearlyReportPdf).toHaveBeenCalledTimes(1);
     const report = vi.mocked(downloadYearlyReportPdf).mock.calls[0][0];
-    expect(report).toMatchObject({ address: "Hoofdstraat 12", residents: ["Anna Anderson", "Bob Brown"], year: 2026 });
+    expect(report).toMatchObject({ location: "Hoofdstraat 12", residents: ["Anna Anderson", "Bob Brown"], year: 2026 });
     expect(report.total_cost).toBeCloseTo(8.25);
     expect(report.total_energy).toBeCloseTo(27.5);
     expect(report.sessions).toHaveLength(4);
   });
 
-  it("makes a report for every address and year in the table", async () => {
+  it("makes a report for every location and year in the table", async () => {
     mockFetch({ "GET /charge-transactions/all": json(charges) });
     renderWithProviders(<Charges />);
     await screen.findAllByText("2026");
@@ -125,7 +138,7 @@ describe("Charges", () => {
     expect(screen.getAllByRole("button", { name: /^Export the \d{4} report of .* as PDF$/ })).toHaveLength(2);
     await userEvent.click(screen.getByRole("button", { name: "Export the 2025 report of Hoofdstraat 12 as PDF" }));
 
-    expect(vi.mocked(downloadYearlyReportPdf).mock.calls[0][0]).toMatchObject({ address: "Hoofdstraat 12", year: 2025 });
+    expect(vi.mocked(downloadYearlyReportPdf).mock.calls[0][0]).toMatchObject({ location: "Hoofdstraat 12", year: 2025 });
   });
 
   it("tells the user when the PDF cannot be made", async () => {
@@ -139,7 +152,7 @@ describe("Charges", () => {
     expect(await screen.findByText("Failed to create the PDF report.")).toBeInTheDocument();
   });
 
-  it("lists the months per address, newest month first", async () => {
+  it("lists the months per location, newest month first", async () => {
     mockFetch({
       "GET /charge-transactions/all": json([...charges, charge(7, "Carol Clark", "2026-11-08T12:00:00", 3, [0.9], NEIGHBOUR)]),
     });
@@ -188,7 +201,7 @@ describe("Charges", () => {
     expect(await screen.findByText("Failed to load charge transactions.")).toBeInTheDocument();
   });
 
-  it("splits consecutive households at the same address in the same year into separate summaries and PDF reports", async () => {
+  it("splits consecutive households at the same location in the same year into separate summaries and PDF reports", async () => {
     mockFetch({
       "GET /charge-transactions/all": json([
         {
@@ -220,7 +233,7 @@ describe("Charges", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Export the 2026 report of Hoofdstraat 12 (Carol Clark) as PDF" }));
     expect(vi.mocked(downloadYearlyReportPdf).mock.calls[0][0]).toMatchObject({
-      address: "Hoofdstraat 12",
+      location: "Hoofdstraat 12",
       household_id: 20,
       main_resident: "Carol Clark",
       period_start: "2026-07-01",

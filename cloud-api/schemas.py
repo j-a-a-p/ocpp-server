@@ -4,20 +4,15 @@ from typing import Optional, List
 from models import Role, parse_roles
 
 class ResidentFields(BaseModel):
-    """What a manager enters about an account. A resident needs an address, a manager who is not a resident does not."""
+    """What a manager enters about an account. A resident needs a location, a manager who is not a resident does not."""
     full_name: str = Field(min_length=1)
     roles: List[Role] = Field(min_length=1)
-    street_name: Optional[str] = None
-    house_number: Optional[str] = None
-    house_number_suffix: Optional[str] = None
-    zip_code: Optional[str] = None
-    city: Optional[str] = None
+    location_id: Optional[int] = None
 
     @model_validator(mode="after")
-    def residents_need_an_address(self):
-        filled = all((value or "").strip() for value in (self.street_name, self.house_number, self.zip_code, self.city))
-        if Role.RESIDENT in self.roles and not filled:
-            raise ValueError("A resident needs a street name, a house number, a zip code and a city")
+    def residents_need_a_location(self):
+        if Role.RESIDENT in self.roles and self.location_id is None:
+            raise ValueError("A resident needs a location")
         return self
 
 class ResidentCreate(ResidentFields):
@@ -40,17 +35,106 @@ class HouseholdMemberCreate(BaseModel):
 class HouseholdTerminationUpdate(BaseModel):
     end_date: Optional[date] = None
 
+class HouseholdUpdate(BaseModel):
+    """What a manager can change of a household: the location and the residency dates."""
+    location_id: int
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+
+def _clean(value: Optional[str]) -> Optional[str]:
+    """Trimmed, with single spaces. Empty becomes None."""
+    return " ".join((value or "").split()) or None
+
+class LocationFields(BaseModel):
+    """What a manager enters about a location: an address, a description, or both."""
+    street_name: Optional[str] = None
+    house_number: Optional[str] = None
+    house_number_suffix: Optional[str] = None
+    zip_code: Optional[str] = None
+    city: Optional[str] = None
+    description: Optional[str] = None
+
+    @model_validator(mode="after")
+    def a_location_is_known_by_its_address_or_description(self):
+        for name in ("street_name", "house_number", "house_number_suffix", "zip_code", "city", "description"):
+            setattr(self, name, _clean(getattr(self, name)))
+        if not self.street_name and not self.description:
+            raise ValueError("A location needs a street name or a description")
+        if self.house_number and not self.street_name:
+            raise ValueError("A house number needs a street name")
+        if self.house_number_suffix and not self.house_number:
+            raise ValueError("A house number suffix needs a house number")
+        if (self.zip_code or self.city) and not self.street_name:
+            raise ValueError("A zip code and a city need a street name")
+        return self
+
+class LocationCreate(LocationFields):
+    pass
+
+class LocationUpdate(LocationFields):
+    pass
+
+class LocationInfo(BaseModel):
+    """A location as shown with a household, a resident or a charge. The label is what to display."""
+    id: int
+    street_name: Optional[str] = None
+    house_number: Optional[str] = None
+    house_number_suffix: Optional[str] = None
+    zip_code: Optional[str] = None
+    city: Optional[str] = None
+    description: Optional[str] = None
+    label: str
+
+    class Config:
+        from_attributes = True
+
+class LocationResponse(LocationInfo):
+    household_count: int  # all households ever connected to the location
+    current_household_id: Optional[int] = None  # the household that lives there today, if any
+
+class HouseholdMemberResponse(BaseModel):
+    id: int
+    full_name: str
+    email: str
+    status: str
+    is_main_member: bool
+
+class HouseholdResponse(BaseModel):
+    id: int
+    location_id: int
+    location: LocationInfo
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+    state: str  # "upcoming", "active" or "ended", today
+    members: List[HouseholdMemberResponse]  # the main member first
+    last_charged_at: Optional[datetime] = None  # UTC, the last charge of any member that delivered energy
+    charging: bool  # charged in the last 30 days
+
+class HouseholdChange(BaseModel):
+    household_id: int
+    location: str  # the label of the location
+    change: str  # "starts" or "ends"
+    date: date
+    main_member_name: Optional[str] = None
+    member_count: int
+
+class HouseholdSummaryResponse(BaseModel):
+    active_households: int  # the residency is on today
+    upcoming_households: int  # starts after today
+    ended_households: int
+    charging_households: int  # charged in the last activity_days days
+    activity_days: int
+    change_window_days: int
+    changes: List[HouseholdChange]  # starts and ends within change_window_days of today, in date order
+
 class ResidentResponse(BaseModel):
     id: int
     full_name: str
     email: str
     status: str
     roles: List[str] = []
-    street_name: Optional[str] = None
-    house_number: Optional[str] = None
-    house_number_suffix: Optional[str] = None
-    zip_code: Optional[str] = None
-    city: Optional[str] = None
+    location_id: Optional[int] = None
+    location: Optional[LocationInfo] = None
     household_id: Optional[int] = None
     is_main_member: bool = False
     household_head_id: Optional[int] = None
@@ -67,13 +151,6 @@ class ResidentResponse(BaseModel):
 
     class Config:
         from_attributes = True
-
-class AddressOption(BaseModel):
-    street_name: str
-    house_number: Optional[str] = None
-    house_number_suffix: Optional[str] = None
-    zip_code: Optional[str] = None
-    city: Optional[str] = None
 
 class CardBase(BaseModel):
     rfid: str

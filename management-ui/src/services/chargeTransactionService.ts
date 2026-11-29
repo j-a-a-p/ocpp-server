@@ -1,8 +1,8 @@
 import { API_BASE_URL } from '../config';
-import type { Address } from '../utils/address';
+import type { LocationInfo } from '../utils/location';
 
-/** The household and address the resident of the card belongs to: the Charges page groups charges per household. */
-export interface ChargeTransaction extends Partial<Address> {
+/** The household and location the resident of the card belongs to: the Charges page groups charges per household. */
+export interface ChargeTransaction {
   id: number;
   station_id: string;
   rfid: string;
@@ -12,6 +12,9 @@ export interface ChargeTransaction extends Partial<Address> {
   final_energy_kwh: number;
   resident_name: string;
   household_id?: number | null;
+  /** Where the household lives. Empty for an account without a household. */
+  location_id?: number | null;
+  location?: LocationInfo | null;
   main_resident_name?: string | null;
   main_resident_email?: string | null;
   residency_start_date?: string | null;
@@ -26,12 +29,12 @@ export interface MonthlyData {
   year: number;
   month: number;
   month_display: string;
-  /** Identifies the household (or address fallback for accounts without a household). */
+  /** Identifies the household (or location fallback for accounts without a household). */
   group_key: string;
   household_id: number | null;
-  /** See addressKey: identifies the address. */
-  address_key: string;
-  address: string;
+  /** See locationKey: identifies the location. */
+  location_key: string;
+  location: string;
   main_resident: string | null;
   residency_start_date: string | null;
   residency_end_date: string | null;
@@ -47,8 +50,8 @@ export interface YearlySummary {
   year: number;
   group_key: string;
   household_id: number | null;
-  address_key: string;
-  address: string;
+  location_key: string;
+  location: string;
   main_resident: string | null;
   residency_start_date: string | null;
   residency_end_date: string | null;

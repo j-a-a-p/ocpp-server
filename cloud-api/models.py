@@ -5,6 +5,7 @@ from database import Base
 from tariff import DAL, local_today, tariff_at
 from datetime import datetime, date
 import enum
+import re
 
 class ResidentStatus(enum.Enum):
     INVITED = "invited"
@@ -49,13 +50,13 @@ class ChargingProfile(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
-class Household(Base):
-    """One tenancy at an address, with a start date, optional end date, and one main member.
+class Location(Base):
+    """A fixed place where a household lives, maintained by management.
 
-    The main member is the first resident of the household, receives invoices and updates, and can invite
-    household members. Setting end_date ends the residency for the entire household.
+    A location is an address (street, house number, suffix, zip code, city), a description (like "Unit A") or both.
+    The description tells apart the locations that share an address.
     """
-    __tablename__ = "households"
+    __tablename__ = "locations"
 
     id = Column(Integer, primary_key=True, index=True)
     street_name = Column(String, nullable=True)
@@ -63,20 +64,67 @@ class Household(Base):
     house_number_suffix = Column(String, nullable=True)
     zip_code = Column(String, nullable=True)
     city = Column(String, nullable=True)
+    description = Column(String, nullable=True)
+
+    households = relationship("Household", back_populates="location")
+
+    @property
+    def address(self) -> str | None:
+        """Street and number, like "Hoofdstraat 12 A", without zip code and city. None without a street."""
+        if not self.street_name:
+            return None
+        number = " ".join(part for part in (self.house_number, self.house_number_suffix) if part)
+        return " ".join(part for part in (self.street_name, number) if part)
+
+    @property
+    def label(self) -> str:
+        """What to show for the location, using what is known: "Hoofdstraat 12 A", "Unit A", or both as
+        "Hoofdstraat 12 A, Unit A"."""
+        return ", ".join(part for part in (self.address, self.description) if part) or "Unknown location"
+
+    @property
+    def sort_key(self) -> tuple:
+        """By street, then house number as a number (2 before 12), suffix and description. Locations that are
+        only a description come last."""
+        return (
+            self.street_name is None,
+            (self.street_name or "").casefold(),
+            _number_key(self.house_number),
+            (self.house_number_suffix or "").casefold(),
+            (self.description or "").casefold(),
+        )
+
+    @staticmethod
+    def identity_of(street_name, house_number, house_number_suffix, description) -> tuple[str, str, str, str]:
+        """What makes two locations the same one: street, number, suffix and description, ignoring case."""
+        return tuple((part or "").casefold() for part in (street_name, house_number, house_number_suffix, description))
+
+    @property
+    def identity(self) -> tuple[str, str, str, str]:
+        return self.identity_of(self.street_name, self.house_number, self.house_number_suffix, self.description)
+
+
+def _number_key(house_number: str | None) -> tuple[int, str]:
+    digits = re.match(r"\d+", house_number or "")
+    return (int(digits.group()) if digits else 0, (house_number or "").casefold())
+
+
+class Household(Base):
+    """One tenancy at a location, with a start date, optional end date, and one main member.
+
+    The main member is the first resident of the household, receives invoices and updates, and can invite
+    household members. Setting end_date ends the residency for the entire household.
+    """
+    __tablename__ = "households"
+
+    id = Column(Integer, primary_key=True, index=True)
+    # Required. The table allows null only because SQLite could not add the column as NOT NULL (migration V21).
+    location_id = Column(Integer, ForeignKey("locations.id"), nullable=False)
     start_date = Column(Date, nullable=True)
     end_date = Column(Date, nullable=True)
 
+    location = relationship("Location", back_populates="households")
     members = relationship("Resident", back_populates="household")
-
-    def set_address(self, address) -> None:
-        """address is (street name, house number, suffix, zip code, city)."""
-        self.street_name, self.house_number, self.house_number_suffix, self.zip_code, self.city = address
-
-    def address_of(self):
-        return (self.street_name, self.house_number, self.house_number_suffix, self.zip_code, self.city)
-
-    def has_address(self) -> bool:
-        return bool(self.street_name and self.house_number and self.zip_code and self.city)
 
     def state_on(self, day: date) -> str:
         """'upcoming' before start_date, 'ended' after end_date, otherwise 'active'."""
@@ -125,24 +173,12 @@ class Resident(Base):
         self.roles = format_roles(roles)
 
     @property
-    def street_name(self):
-        return self.household.street_name if self.household else None
+    def location(self):
+        return self.household.location if self.household else None
 
     @property
-    def house_number(self):
-        return self.household.house_number if self.household else None
-
-    @property
-    def house_number_suffix(self):
-        return self.household.house_number_suffix if self.household else None
-
-    @property
-    def zip_code(self):
-        return self.household.zip_code if self.household else None
-
-    @property
-    def city(self):
-        return self.household.city if self.household else None
+    def location_id(self) -> int | None:
+        return self.household.location_id if self.household else None
 
     @property
     def residency_start_date(self) -> date | None:
@@ -168,11 +204,6 @@ class Resident(Base):
             and self.household is not None
             and self.household.can_charge_on(day)
         )
-
-    def address_of(self):
-        if not self.household:
-            return (None, None, None, None, None)
-        return self.household.address_of()
 
     @property
     def is_household_member(self) -> bool:

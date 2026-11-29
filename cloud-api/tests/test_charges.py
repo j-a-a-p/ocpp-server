@@ -76,7 +76,7 @@ class TestAllTransactionsForManagement:
         assert round(charges[0]["total_cost"], 4) == 1.20
         assert "power_logs" not in charges[0]
 
-    def test_a_charge_carries_the_address_of_its_resident_for_grouping(
+    def test_a_charge_carries_the_location_of_its_resident_for_grouping(
         self, user, make_card, make_transaction, make_resident
     ):
         anna = make_resident(
@@ -89,9 +89,10 @@ class TestAllTransactionsForManagement:
 
         charge = user.get("/charge-transactions/all").json()[0]
 
-        assert {key: charge[key] for key in ("street_name", "house_number", "house_number_suffix", "zip_code", "city")} == {
-            "street_name": "Hoofdstraat", "house_number": "12", "house_number_suffix": "A",
-            "zip_code": "3511 AB", "city": "Utrecht",
+        assert charge["location_id"] == anna.location_id
+        assert charge["location"] == {
+            "id": anna.location_id, "street_name": "Hoofdstraat", "house_number": "12", "house_number_suffix": "A",
+            "zip_code": "3511 AB", "city": "Utrecht", "description": None, "label": "Hoofdstraat 12 A",
         }
         assert charge["household_id"] == anna.household_id
         assert charge["main_resident_name"] == "Anna Head"
@@ -99,12 +100,13 @@ class TestAllTransactionsForManagement:
         assert charge["residency_start_date"] == "2026-01-01"
         assert charge["residency_end_date"] == "2026-06-30"
 
-    def test_a_resident_without_an_address_has_empty_address_fields(self, user, me, make_card, make_transaction):
+    def test_a_location_can_be_just_a_description(self, user, me, make_card, make_transaction):
         make_transaction(make_card(me), [(0, 7.0, 1.0)])
 
         charge = user.get("/charge-transactions/all").json()[0]
 
-        assert charge["street_name"] is None and charge["house_number"] is None
+        assert charge["location"]["street_name"] is None
+        assert charge["location"]["label"] == me.location.description
 
     def test_the_cost_follows_the_tariff_and_ignores_a_meter_that_goes_backwards(self, user, me, make_card, make_transaction):
         # 20:50 and 20:55 Dutch time are normaal, 21:10 and 21:20 are dal. The drop from 4.0 to 3.5 costs nothing.
