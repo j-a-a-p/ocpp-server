@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field, field_validator, model_validator
 from datetime import datetime, date
-from typing import Optional, List
+from typing import Optional, List, Literal
 from models import Role, parse_roles
 
 class ResidentFields(BaseModel):
@@ -250,28 +250,41 @@ class ChargeTransactionResponse(ChargeTransactionBase):
     class Config:
         from_attributes = True
 
-class ChargingCostBase(BaseModel):
-    kwh_price: float
-    start_date: date
-
-class ChargingCostResponse(BaseModel):
+class PriceResponse(BaseModel):
+    """A price per kWh of any price type, with the split that makes the types comparable: the total including
+    energy tax and VAT, the two taxes in it, and the net price excluding both (calculated)."""
     id: int
-    kwh_price: float  # tariff "normaal"
-    kwh_price_dal: Optional[float] = None  # tariff "dal": weekend and 21:00-07:00
+    price_type: str  # "normaal", "dal" or "day_ahead_15min"
+    total_price_eur_kwh: float
+    energy_tax_eur_kwh: float
+    vat_percent: float
+    vat_eur_kwh: float  # calculated: the VAT in the total price
+    net_price_eur_kwh: float  # calculated: the price excluding energy tax and VAT
     end_date: Optional[date] = None
     created: datetime
 
     class Config:
         from_attributes = True
 
-class ActiveChargingCostResponse(ChargingCostResponse):
+class ActiveChargingCostResponse(BaseModel):
+    """The prices in force now. The first fields are the prices as the resident app reads them."""
+    id: int
+    kwh_price: float  # tariff "normaal", including energy tax and VAT
+    kwh_price_dal: Optional[float] = None  # tariff "dal": weekend and 21:00-07:00
+    end_date: Optional[date] = None
+    created: datetime
     current_tariff: str  # "normaal" or "dal", the one that applies right now
     current_kwh_price: float  # the price that applies right now
+    normaal: PriceResponse
+    dal: PriceResponse  # the normaal price when there is no separate dal price
 
 class ChargingCostCreate(BaseModel):
+    """A new normaal and dal price. The prices include energy tax and VAT, as entered today; the net price is calculated."""
     kwh_price: float  # tariff "normaal"
     kwh_price_dal: Optional[float] = None  # tariff "dal"; the same as normaal when left out
     start_date: date
+    energy_tax_eur_kwh: float = 0  # the energy tax in the prices, per kWh excluding VAT
+    vat_percent: float = 21
 
 class ChargingProfileBase(BaseModel):
     name: str
@@ -297,3 +310,52 @@ class ChargingProfileUpdate(BaseModel):
     profile_type: Optional[str] = None
     status: Optional[str] = None
     max_current: Optional[float] = None
+
+def _check_deadline_time(value: str) -> str:
+    try:
+        datetime.strptime(value, "%H:%M")
+    except ValueError:
+        raise ValueError("deadline_time must be a time of day as HH:MM")
+    return value
+
+class EnergyPriceUpdate(BaseModel):
+    """The energy price settings. The markup and the energy tax are in EUR/kWh and exclude VAT."""
+    price_type: Literal["normaal_dal", "day_ahead_15min"]
+    energy_target_kwh: float = Field(ge=0)
+    deadline_time: str  # local time, HH:MM
+    markup_eur_kwh: float = Field(ge=0)
+    energy_tax_eur_kwh: float = Field(ge=0)
+    vat_percent: float = Field(ge=0, le=100)
+
+    @field_validator("deadline_time")
+    @classmethod
+    def deadline_is_a_time_of_day(cls, value: str) -> str:
+        return _check_deadline_time(value)
+
+class EnergyPriceResponse(EnergyPriceUpdate):
+    updated_at: datetime
+    # The maximum power of the charging stations (the lowest one, to be safe for all). Read only: the station reports it.
+    max_power_kw: Optional[float] = None
+
+class DayAheadPeriodResponse(BaseModel):
+    starts_at: datetime  # UTC, the start of a 15 minute period
+    market_price_eur_mwh: float  # the day-ahead market price as published
+    net_price_eur_kwh: float  # calculated: market price plus markup, excluding energy tax and VAT
+    energy_tax_eur_kwh: float
+    vat_percent: float
+    vat_eur_kwh: float  # calculated
+    total_price_eur_kwh: float  # including energy tax and VAT
+    planned_power_kw: Optional[float] = None  # day ahead 15 min only, within the window up to the deadline
+    planned_energy_kwh: Optional[float] = None
+
+class DayAheadPricesResponse(BaseModel):
+    price_type: str  # the price type in use: "normaal_dal" or "day_ahead_15min"
+    window_start: datetime  # UTC, the start of the first period
+    window_end: datetime  # UTC, exclusive
+    deadline: Optional[datetime] = None  # UTC, the next deadline of the day ahead plan
+    prices_until: Optional[datetime] = None  # UTC, the end of the last stored period; before the deadline means the plan is partial
+    target_kwh: float
+    planned_kwh: Optional[float] = None
+    feasible: Optional[bool] = None  # the planned energy reaches the target before the deadline
+    max_power_kw: Optional[float] = None
+    periods: List[DayAheadPeriodResponse]

@@ -4,6 +4,7 @@ Every test gets its own SQLite database, built from the real Flyway migrations, 
 a fake mailbox instead of AWS SES. The real FastAPI app runs on top, so the tests
 cover routing, authentication, the database schema and the business rules together.
 """
+import os
 import re
 import sqlite3
 import subprocess
@@ -17,13 +18,15 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 # main.py runs `flyway migrate` when it is imported. The tests build their own databases.
+# The daily retrieval of the day-ahead prices must not reach the internet from the tests.
+os.environ["DAY_AHEAD_RETRIEVAL"] = "0"
 with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "", "")):
     from main import app
 
 import constants
 import dependencies
 import invite
-from models import Card, ChargeTransaction, Household, Location, PowerLog, RefusedCard, Resident, ResidentStatus, parse_roles
+from models import Card, ChargeTransaction, Household, Location, PowerLog, Price, RefusedCard, Resident, ResidentStatus, parse_roles
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "db" / "migrations"
 API_KEY = "test-api-key-for-the-machine-endpoints"
@@ -239,6 +242,30 @@ def make_transaction(db):
         return transaction
 
     return make
+
+
+@pytest.fixture
+def tariffs(db):
+    """The normaal and dal prices in the database. The migrations start with 0.30 normaal and 0.29 dal."""
+
+    class Tariffs:
+        @staticmethod
+        def clear():
+            db.query(Price).filter(Price.price_type.in_(["normaal", "dal"])).delete(synchronize_session=False)
+            db.commit()
+
+        @staticmethod
+        def add(normaal, dal=None, end_date=None, created=datetime(2026, 1, 1), energy_tax=0.0, vat_percent=21.0):
+            """A version of the prices: a normaal price and, unless dal is None, a dal price."""
+            for price_type, total in (("normaal", normaal), ("dal", dal)):
+                if total is not None:
+                    db.add(Price(
+                        price_type=price_type, total_price_eur_kwh=total, end_date=end_date, created=created,
+                        energy_tax_eur_kwh=energy_tax, vat_percent=vat_percent,
+                    ))
+            db.commit()
+
+    return Tariffs
 
 
 @pytest.fixture

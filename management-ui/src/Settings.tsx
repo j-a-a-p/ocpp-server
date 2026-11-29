@@ -1,31 +1,47 @@
 import { useEffect, useState } from "react";
-import { App, Button, Card, DatePicker, Form, InputNumber, Modal, Table, Tag, Typography } from "antd";
+import { App, Button, Card, DatePicker, Flex, Form, InputNumber, Modal, Table, Tag, Typography } from "antd";
 import { EuroOutlined, PlusOutlined } from "@ant-design/icons";
-import { chargingCostService, ChargingCost, ChargingCostCreate } from "./services/chargingCostService";
+import { chargingCostService, Price, ChargingCostCreate } from "./services/chargingCostService";
+import EnergyPriceCard from "./components/EnergyPriceCard";
+import PriceComparisonCard from "./components/PriceComparisonCard";
 import dayjs from "dayjs";
 import { parseUtc } from "./utils/dates";
-import { formatEuro } from "./utils/format";
+import { formatEuro, formatNumber } from "./utils/format";
+import { netPriceEurKwh } from "./utils/price";
+
+const TARIFF_LABELS: Record<Price["price_type"], string> = { normaal: "Normaal", dal: "Dal" };
 
 // A price has no start date of its own: it starts the day after the price before it ends. The price without
-// an end date is therefore a future price when the latest end date of the other prices is today or later.
-const isFuturePrice = (cost: ChargingCost, costs: ChargingCost[]): boolean => {
-  if (cost.end_date !== null) return false;
-  const endDates = costs.filter((other) => other.id !== cost.id && other.end_date).map((other) => dayjs(other.end_date));
+// an end date is therefore a future price when the latest end date of the other prices of its type is today or later.
+const isFuturePrice = (price: Price, prices: Price[]): boolean => {
+  if (price.end_date !== null) return false;
+  const endDates = prices
+    .filter((other) => other.id !== price.id && other.price_type === price.price_type && other.end_date)
+    .map((other) => dayjs(other.end_date));
   if (endDates.length === 0) return false;
   const latestEnd = endDates.reduce((latest, end) => (end.isAfter(latest) ? end : latest));
   return !latestEnd.isBefore(dayjs().startOf("day"));
 };
 
+const positive = (_: unknown, value: number | null) =>
+  value && value > 0 ? Promise.resolve() : Promise.reject(new Error("Price must be positive"));
+
 const Settings: React.FC = () => {
   const { message } = App.useApp();
-  const [chargingCosts, setChargingCosts] = useState<ChargingCost[]>([]);
+  const [prices, setPrices] = useState<Price[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [form] = Form.useForm();
 
-  const fetchChargingCosts = async () => {
+  const normaalTotal = Form.useWatch("kwh_price", form);
+  const dalTotal = Form.useWatch("kwh_price_dal", form);
+  const energyTax = Form.useWatch("energy_tax_eur_kwh", form) ?? 0;
+  const vatPercent = Form.useWatch("vat_percent", form) ?? 0;
+  const netOf = (total: number | null | undefined) => (total ? netPriceEurKwh(Number(total), Number(energyTax), Number(vatPercent)) : null);
+
+  const fetchPrices = async () => {
     try {
-      setChargingCosts(await chargingCostService.getAllChargingCosts());
+      setPrices(await chargingCostService.getAllChargingCosts());
     } catch (error) {
       console.error("Failed to load charging costs:", error);
       message.error("Failed to load charging costs.");
@@ -35,7 +51,7 @@ const Settings: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchChargingCosts();
+    fetchPrices();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -51,11 +67,13 @@ const Settings: React.FC = () => {
         kwh_price: Number(values.kwh_price),
         kwh_price_dal: Number(values.kwh_price_dal),
         start_date: values.start_date.format("YYYY-MM-DD"),
+        energy_tax_eur_kwh: Number(values.energy_tax_eur_kwh),
+        vat_percent: Number(values.vat_percent),
       };
       await chargingCostService.createChargingCost(newCost);
       message.success("Charging cost added");
       setIsModalOpen(false);
-      fetchChargingCosts();
+      fetchPrices();
     } catch (error) {
       if (error && typeof error === "object" && "errorFields" in error) return;
       console.error("Error creating charging cost:", error);
@@ -65,27 +83,46 @@ const Settings: React.FC = () => {
 
   const columns = [
     {
-      title: "Normaal per kWh",
-      dataIndex: "kwh_price",
-      key: "kwh_price",
-      render: (price: number) => <Typography.Text strong>{formatEuro(price, 4)}</Typography.Text>,
+      title: "Price type",
+      dataIndex: "price_type",
+      key: "price_type",
+      render: (type: Price["price_type"]) => <Typography.Text strong>{TARIFF_LABELS[type]}</Typography.Text>,
     },
     {
-      title: "Dal per kWh",
-      dataIndex: "kwh_price_dal",
-      key: "kwh_price_dal",
-      // Prices from before the split have no separate dal price: dal costs the same as normaal.
-      render: (price: number | null, cost: ChargingCost) => (
-        <Typography.Text strong>{formatEuro(price ?? cost.kwh_price, 4)}</Typography.Text>
+      title: "Net price per kWh",
+      dataIndex: "net_price_eur_kwh",
+      key: "net_price_eur_kwh",
+      render: (net: number) => <Typography.Text>{formatEuro(net, 4)}</Typography.Text>,
+    },
+    {
+      title: "Energy tax per kWh",
+      dataIndex: "energy_tax_eur_kwh",
+      key: "energy_tax_eur_kwh",
+      render: (tax: number) => <Typography.Text>{formatEuro(tax, 4)}</Typography.Text>,
+    },
+    {
+      title: "VAT per kWh",
+      dataIndex: "vat_eur_kwh",
+      key: "vat_eur_kwh",
+      render: (vat: number, price: Price) => (
+        <Typography.Text>
+          {formatEuro(vat, 4)} ({formatNumber(price.vat_percent, 0)}%)
+        </Typography.Text>
       ),
+    },
+    {
+      title: "Total per kWh",
+      dataIndex: "total_price_eur_kwh",
+      key: "total_price_eur_kwh",
+      render: (total: number) => <Typography.Text strong>{formatEuro(total, 4)}</Typography.Text>,
     },
     {
       title: "Valid until",
       dataIndex: "end_date",
       key: "end_date",
-      render: (endDate: string | null, cost: ChargingCost) => {
+      render: (endDate: string | null, price: Price) => {
         if (endDate) return dayjs(endDate).format("YYYY-MM-DD");
-        if (isFuturePrice(cost, chargingCosts)) return <Tag color="processing">Future price</Tag>;
+        if (isFuturePrice(price, prices)) return <Tag color="processing">Future price</Tag>;
         return <Tag color="success">Current</Tag>;
       },
     },
@@ -97,7 +134,11 @@ const Settings: React.FC = () => {
     },
   ];
 
+  const normaalNet = netOf(normaalTotal);
+  const dalNet = netOf(dalTotal);
+
   return (
+    <Flex vertical gap={16}>
     <Card
       title={
         <span>
@@ -114,7 +155,7 @@ const Settings: React.FC = () => {
     >
       <Table
         columns={columns}
-        dataSource={chargingCosts}
+        dataSource={prices}
         loading={loading}
         rowKey="id"
         scroll={{ x: "max-content" }}
@@ -129,22 +170,12 @@ const Settings: React.FC = () => {
         okText="Add price"
         forceRender
       >
-        <Form form={form} layout="vertical">
+        <Form form={form} name="new_charging_cost" layout="vertical" initialValues={{ energy_tax_eur_kwh: 0, vat_percent: 21 }}>
           <Form.Item
             name="kwh_price"
             label="Normaal price per kWh"
-            extra="Weekdays from 07:00 to 21:00."
-            rules={[
-              { required: true, message: "Please enter kWh price" },
-              {
-                validator: (_, value) => {
-                  if (value && value > 0) {
-                    return Promise.resolve();
-                  }
-                  return Promise.reject(new Error("Price must be positive"));
-                },
-              },
-            ]}
+            extra="Including energy tax and VAT. Weekdays from 07:00 to 21:00."
+            rules={[{ required: true, message: "Please enter kWh price" }, { validator: positive }]}
           >
             <InputNumber prefix="€" min={0} step={0.0001} precision={4} placeholder="0.3000" style={{ width: "100%" }} />
           </Form.Item>
@@ -152,21 +183,38 @@ const Settings: React.FC = () => {
           <Form.Item
             name="kwh_price_dal"
             label="Dal price per kWh"
-            extra="The weekend and every day from 21:00 to 07:00."
-            rules={[
-              { required: true, message: "Please enter dal kWh price" },
-              {
-                validator: (_, value) => {
-                  if (value && value > 0) {
-                    return Promise.resolve();
-                  }
-                  return Promise.reject(new Error("Price must be positive"));
-                },
-              },
-            ]}
+            extra="Including energy tax and VAT. The weekend and every day from 21:00 to 07:00."
+            rules={[{ required: true, message: "Please enter dal kWh price" }, { validator: positive }]}
           >
             <InputNumber prefix="€" min={0} step={0.0001} precision={4} placeholder="0.2900" style={{ width: "100%" }} />
           </Form.Item>
+
+          <Flex gap={16} wrap>
+            <Form.Item
+              name="energy_tax_eur_kwh"
+              label="Energy tax per kWh"
+              extra="In both prices, excluding VAT."
+              rules={[{ required: true, message: "Please enter the energy tax" }]}
+              style={{ flex: 1, minWidth: 180 }}
+            >
+              <InputNumber prefix="€" min={0} step={0.0001} precision={4} style={{ width: "100%" }} />
+            </Form.Item>
+            <Form.Item
+              name="vat_percent"
+              label="VAT"
+              extra="In both prices."
+              rules={[{ required: true, message: "Please enter the VAT" }]}
+              style={{ flex: 1, minWidth: 140 }}
+            >
+              <InputNumber min={0} max={100} step={1} precision={0} addonAfter="%" style={{ width: "100%" }} />
+            </Form.Item>
+          </Flex>
+
+          <Flex vertical gap={4} style={{ marginBottom: 16 }}>
+            <Typography.Text type="secondary">Net price, excluding energy tax and VAT (calculated):</Typography.Text>
+            <Typography.Text>Normaal: {normaalNet === null ? "-" : `${formatEuro(normaalNet, 4)} / kWh`}</Typography.Text>
+            <Typography.Text>Dal: {dalNet === null ? "-" : `${formatEuro(dalNet, 4)} / kWh`}</Typography.Text>
+          </Flex>
 
           <Form.Item
             name="start_date"
@@ -179,6 +227,9 @@ const Settings: React.FC = () => {
         </Form>
       </Modal>
     </Card>
+    <PriceComparisonCard />
+    <EnergyPriceCard />
+    </Flex>
   );
 };
 

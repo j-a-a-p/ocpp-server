@@ -2,10 +2,11 @@ from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import and_, or_
 from models import (
     Household, Location, Resident, ResidentStatus, Role, Card, RefusedCard,
-    ChargingCost, ChargingProfile, ProfileType, ProfileStatus,
+    ChargingProfile, ProfileType, ProfileStatus, EnergyPriceVersion, Price, TARIFF_TYPES,
 )
-from schemas import CardBase, ChargingCostBase, ChargingProfileCreate, ChargingProfileUpdate
-from tariff import tariff_at, to_local
+from pricing import DEFAULT_VAT_PERCENT
+from schemas import CardBase, ChargingProfileCreate, ChargingProfileUpdate
+from tariff import DAL, NORMAAL, tariff_at, to_local
 from datetime import datetime, date
 from typing import List, Optional
 
@@ -178,70 +179,117 @@ def update_card_name(db: Session, rfid: str, name: str):
     db.refresh(card)
     return card
 
-def get_charging_costs(db: Session, skip: int = 0, limit: int = 100) -> List[ChargingCost]:
-    """Get all charging costs ordered by creation date (newest first)"""
-    return db.query(ChargingCost).order_by(ChargingCost.created.desc()).offset(skip).limit(limit).all()
-
-def get_active_charging_cost(db: Session) -> ChargingCost:
-    """Get the currently active charging cost"""
-    return ChargingCost.get_active_cost(db)
-
-def create_charging_cost(db: Session, kwh_price: float, start_date: date, kwh_price_dal: Optional[float] = None) -> ChargingCost:
-    """Create a new charging cost and deactivate the current one.
-
-    kwh_price is the "normaal" price. Without a "dal" price, dal costs the same as normaal."""
-    # Check if there's an active cost to deactivate
-    active_cost = ChargingCost.get_active_cost(db)
-    
-    if active_cost:
-        # Calculate end_date for current active cost (start_date - 1 day)
-        end_date_for_current = start_date - date.resolution
-        
-        # Deactivate current active cost
-        ChargingCost.deactivate_current_cost(db, end_date_for_current)
-    
-    # Create new charging cost
-    new_cost = ChargingCost(
-        kwh_price=kwh_price,
-        kwh_price_dal=kwh_price_dal if kwh_price_dal is not None else kwh_price,
-        end_date=None  # This will be the new active cost
+def get_tariff_prices(db: Session, skip: int = 0, limit: int = 100) -> List[Price]:
+    """The normaal and dal prices, newest first. The day-ahead prices of the 15 minute periods are not tariffs."""
+    return (
+        db.query(Price)
+        .filter(Price.price_type.in_(TARIFF_TYPES))
+        .order_by(Price.created.desc(), Price.id.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
     )
-    db.add(new_cost)
+
+def get_active_tariff_prices(db: Session) -> dict[str, Price]:
+    """The normaal and dal price that are in force now, by price type. A type without a price is left out."""
+    active = {}
+    for price_type in TARIFF_TYPES:
+        price = Price.get_active_tariff(db, price_type)
+        if price is not None:
+            active[price_type] = price
+    return active
+
+def create_tariff_prices(
+    db: Session,
+    normaal_total: float,
+    start_date: date,
+    dal_total: Optional[float] = None,
+    energy_tax_eur_kwh: float = 0.0,
+    vat_percent: float = DEFAULT_VAT_PERCENT,
+) -> List[Price]:
+    """Creates a new normaal and dal price and ends the current ones the day before start_date.
+
+    The totals include energy tax and VAT. Without a dal price, dal costs the same as normaal."""
+    end_date_for_current = start_date - date.resolution
+    for price_type in TARIFF_TYPES:
+        current = Price.get_active_tariff(db, price_type)
+        if current is not None:
+            current.end_date = end_date_for_current
+
+    new_prices = [
+        Price(
+            price_type=price_type,
+            total_price_eur_kwh=total,
+            energy_tax_eur_kwh=energy_tax_eur_kwh,
+            vat_percent=vat_percent,
+            end_date=None,  # these become the current prices
+        )
+        for price_type, total in (
+            (NORMAAL, normaal_total),
+            (DAL, dal_total if dal_total is not None else normaal_total),
+        )
+    ]
+    db.add_all(new_prices)
     db.commit()
-    db.refresh(new_cost)
-    return new_cost
+    for price in new_prices:
+        db.refresh(price)
+    return new_prices
 
-def get_charging_cost_by_id(db: Session, cost_id: int) -> ChargingCost:
-    """Get a specific charging cost by ID"""
-    return db.query(ChargingCost).filter(ChargingCost.id == cost_id).first()
+FIRST_ENERGY_PRICE_VERSION = datetime(2000, 1, 1)  # covers every stored day-ahead period
 
-def get_active_charging_cost_at_date(db: Session, target_date: datetime) -> ChargingCost:
-    """Get the active charging cost at a specific date"""
-    from models import ChargingCost
-    target_date_only = target_date.date()
-    
-    # Find the charging cost that was active at the target date
-    # This means either it has no end_date (still active) or its end_date is after the target date
-    return db.query(ChargingCost).filter(
-        (ChargingCost.end_date.is_(None)) | (ChargingCost.end_date > target_date_only)
-    ).order_by(ChargingCost.created.desc()).first()
+def energy_price_versions(db: Session) -> list[EnergyPriceVersion]:
+    """All versions of the energy price settings, the newest first. Created with the defaults when there are none."""
+    versions = db.query(EnergyPriceVersion).order_by(EnergyPriceVersion.valid_from.desc(), EnergyPriceVersion.id.desc()).all()
+    if not versions:
+        versions = [EnergyPriceVersion(valid_from=FIRST_ENERGY_PRICE_VERSION)]
+        db.add(versions[0])
+        db.commit()
+        db.refresh(versions[0])
+    return versions
 
-class ChargingCostLookup:
-    """The charging cost that applies on a (local) day, with the same rule as get_active_charging_cost_at_date.
+def energy_price_at(versions: list[EnergyPriceVersion], moment: datetime) -> EnergyPriceVersion:
+    """The version that applies at a moment (UTC, without timezone): the newest one that started at or before it.
+    Versions are given newest first, as energy_price_versions returns them. A moment before the first version gets the first."""
+    return next((version for version in versions if version.valid_from <= moment), versions[-1])
+
+class TariffPriceLookup:
+    """The normaal and dal price that apply on a (local) day. Of the prices of a type that are not ended on that
+    day, the newest wins.
 
     The price list is read once, so pricing many power logs costs no query per day."""
 
     def __init__(self, db: Session):
-        self._costs = db.query(ChargingCost).order_by(ChargingCost.created.desc()).all()
+        self._prices = {price_type: [] for price_type in TARIFF_TYPES}
+        rows = (
+            db.query(Price)
+            .filter(Price.price_type.in_(TARIFF_TYPES))
+            .order_by(Price.created.desc(), Price.id.desc())
+            .all()
+        )
+        for price in rows:
+            self._prices[price.price_type].append(price)
         self._by_day = {}
 
-    def on(self, day: date) -> Optional[ChargingCost]:
-        if day not in self._by_day:
-            self._by_day[day] = next((cost for cost in self._costs if cost.end_date is None or cost.end_date > day), None)
-        return self._by_day[day]
+    def on(self, day: date, tariff: str) -> Optional[Price]:
+        """The price of the tariff on the day. Without a dal price, dal costs the same as normaal."""
+        key = (day, tariff)
+        if key not in self._by_day:
+            price = self._find(day, tariff)
+            if price is None and tariff != NORMAAL:
+                price = self._find(day, NORMAAL)
+            self._by_day[key] = price
+        return self._by_day[key]
+
+    def _find(self, day: date, tariff: str) -> Optional[Price]:
+        return next((price for price in self._prices[tariff] if price.end_date is None or price.end_date > day), None)
+
+    def rate_at(self, local: datetime) -> float:
+        """The total price per kWh, including energy tax and VAT, at a moment in local time; 0 if no price is known."""
+        price = self.on(local.date(), tariff_at(local))
+        return float(price.total_price_eur_kwh) if price else 0.0
 
 
-def _priced_steps(power_logs, prices: ChargingCostLookup):
+def _priced_steps(power_logs, prices: TariffPriceLookup):
     """(log, kWh rate, cost of the energy since the previous log) for each log, in time order.
 
     A log only needs .created and .energy_kwh, so plain query rows work too."""
@@ -251,9 +299,8 @@ def _priced_steps(power_logs, prices: ChargingCostLookup):
     previous = None
     for log in sorted(power_logs, key=lambda x: x.created):
         local = to_local(log.created)
-        cost = prices.on(local.date())
         # Which of the two prices applies depends on the time of day, so it is chosen per power log.
-        kwh_rate = float(cost.price_for_tariff(tariff_at(local))) if cost else 0.0
+        kwh_rate = prices.rate_at(local)
 
         # The first log counts in full, the others only the increase since the previous one.
         delta_energy = log.energy_kwh if previous is None else log.energy_kwh - previous
@@ -267,17 +314,17 @@ def _priced_steps(power_logs, prices: ChargingCostLookup):
         yield log, kwh_rate, delta_cost
 
 
-def calculate_power_log_costs(db: Session, power_logs: list, prices: Optional[ChargingCostLookup] = None) -> list:
-    """Sets kwh_rate and delta_power_cost on each power log, from the charging cost active at the time."""
+def calculate_power_log_costs(db: Session, power_logs: list, prices: Optional[TariffPriceLookup] = None) -> list:
+    """Sets kwh_rate and delta_power_cost on each power log, from the price active at the time."""
     if not power_logs:
         return power_logs
-    for log, kwh_rate, delta_cost in _priced_steps(power_logs, prices or ChargingCostLookup(db)):
+    for log, kwh_rate, delta_cost in _priced_steps(power_logs, prices or TariffPriceLookup(db)):
         log.kwh_rate = kwh_rate
         log.delta_power_cost = delta_cost
     return power_logs
 
 
-def total_power_log_cost(power_logs, prices: ChargingCostLookup) -> float:
+def total_power_log_cost(power_logs, prices: TariffPriceLookup) -> float:
     """What the energy of a charge costs: the sum of the delta_power_cost of its logs."""
     return sum(delta_cost for _, _, delta_cost in _priced_steps(power_logs, prices))
 
