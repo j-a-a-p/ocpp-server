@@ -3,7 +3,7 @@ import { App, Button, Card, Flex, Grid, Table, Typography } from "antd";
 import { CalendarOutlined, FieldTimeOutlined, FilePdfOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { getAllChargeTransactions, ChargeTransaction, MonthlyData, YearlySummary } from "./services/chargeTransactionService";
-import { addressKey, addressLabel, NO_ADDRESS } from "./utils/address";
+import { locationKey, locationLabel, NO_LOCATION } from "./utils/location";
 import { parseUtc } from "./utils/dates";
 import { formatEuro, formatInteger, formatNumber } from "./utils/format";
 import { billingGroupKey, buildYearlyReport } from "./utils/yearlyReport";
@@ -11,17 +11,17 @@ import { downloadYearlyReportPdf } from "./utils/yearlyReportPdf";
 
 const { Text } = Typography;
 
-// The addresses in order of street and (numerically) house number, the charges without an address last.
-// Within the same address, households are ordered by residency start date.
-const compareHouseholdAddresses = (
-  a: { address_key: string; address: string; residency_start_date?: string | null },
-  b: { address_key: string; address: string; residency_start_date?: string | null }
+// The locations in order of name and (numerically) house number, the charges without a location last.
+// Within the same location, households are ordered by residency start date.
+const compareHouseholdLocations = (
+  a: { location_key: string; location: string; residency_start_date?: string | null },
+  b: { location_key: string; location: string; residency_start_date?: string | null }
 ) => {
-  if (a.address_key === NO_ADDRESS || b.address_key === NO_ADDRESS) {
-    return Number(a.address_key === NO_ADDRESS) - Number(b.address_key === NO_ADDRESS);
+  if (a.location_key === NO_LOCATION || b.location_key === NO_LOCATION) {
+    return Number(a.location_key === NO_LOCATION) - Number(b.location_key === NO_LOCATION);
   }
   return (
-    a.address.localeCompare(b.address, undefined, { numeric: true }) ||
+    a.location.localeCompare(b.location, undefined, { numeric: true }) ||
     (a.residency_start_date ?? "").localeCompare(b.residency_start_date ?? "")
   );
 };
@@ -56,7 +56,7 @@ const Charges: React.FC = () => {
   }, [message]);
 
   // Process raw transactions into monthly and yearly summaries per household:
-  // consecutive households at the same address receive separate totals and separate PDF reports.
+  // consecutive households at the same location receive separate totals and separate PDF reports.
   const reportData = useMemo(() => {
     // Filter out failed transactions (those with 0 or null final_energy_kwh)
     const validTransactions = transactions.filter(transaction => transaction.final_energy_kwh > 0);
@@ -66,8 +66,8 @@ const Charges: React.FC = () => {
       month: number;
       group_key: string;
       household_id: number | null;
-      address_key: string;
-      address: string;
+      location_key: string;
+      location: string;
       main_resident: string | null;
       residency_start_date: string | null;
       residency_end_date: string | null;
@@ -84,8 +84,8 @@ const Charges: React.FC = () => {
           month,
           group_key: billingGroupKey(transaction),
           household_id: transaction.household_id ?? null,
-          address_key: addressKey(transaction),
-          address: addressLabel(transaction),
+          location_key: locationKey(transaction),
+          location: locationLabel(transaction.location),
           main_resident: transaction.main_resident_name ?? null,
           residency_start_date: transaction.residency_start_date ?? null,
           residency_end_date: transaction.residency_end_date ?? null,
@@ -126,8 +126,8 @@ const Charges: React.FC = () => {
         month_display: `${monthNames[group.month - 1]} '${group.year.toString().slice(2)}`,
         group_key: group.group_key,
         household_id: group.household_id,
-        address_key: group.address_key,
-        address: group.address,
+        location_key: group.location_key,
+        location: group.location,
         main_resident: group.main_resident,
         residency_start_date: group.residency_start_date,
         residency_end_date: group.residency_end_date,
@@ -139,7 +139,7 @@ const Charges: React.FC = () => {
       .sort((a, b) => {
         if (a.year !== b.year) return b.year - a.year;
         if (a.month !== b.month) return b.month - a.month;
-        return compareHouseholdAddresses(a, b);
+        return compareHouseholdLocations(a, b);
       });
 
     const yearly_summaries: YearlySummary[] = Array.from(yearlyGroups.values())
@@ -147,8 +147,8 @@ const Charges: React.FC = () => {
         year: group.year,
         group_key: group.group_key,
         household_id: group.household_id,
-        address_key: group.address_key,
-        address: group.address,
+        location_key: group.location_key,
+        location: group.location,
         main_resident: group.main_resident,
         residency_start_date: group.residency_start_date,
         residency_end_date: group.residency_end_date,
@@ -159,7 +159,7 @@ const Charges: React.FC = () => {
       }))
       .sort((a, b) => {
         if (a.year !== b.year) return b.year - a.year;
-        return compareHouseholdAddresses(a, b);
+        return compareHouseholdLocations(a, b);
       });
 
     return { monthly_data, yearly_summaries };
@@ -177,12 +177,12 @@ const Charges: React.FC = () => {
     }
   };
 
-  const renderAddressCell = (record: { year: number; address: string; residency_start_date: string | null; residency_end_date: string | null }, showPeriod: boolean) => {
+  const renderLocationCell = (record: { year: number; location: string; residency_start_date: string | null; residency_end_date: string | null }, showPeriod: boolean) => {
     const period = showPeriod ? formatPeriodLabel(record.year, record.residency_start_date, record.residency_end_date) : null;
-    if (!period) return record.address;
+    if (!period) return record.location;
     return (
       <Flex vertical>
-        <span>{record.address}</span>
+        <span>{record.location}</span>
         <Text type="secondary" style={{ fontSize: 12 }}>{period}</Text>
       </Flex>
     );
@@ -200,10 +200,10 @@ const Charges: React.FC = () => {
       defaultSortOrder: 'descend' as const,
     },
     {
-      title: "Address",
-      dataIndex: "address",
-      key: "address",
-      sorter: (a: MonthlyData, b: MonthlyData) => compareHouseholdAddresses(a, b),
+      title: "Location",
+      dataIndex: "location",
+      key: "location",
+      sorter: (a: MonthlyData, b: MonthlyData) => compareHouseholdLocations(a, b),
     },
     {
       title: "Residents",
@@ -245,11 +245,11 @@ const Charges: React.FC = () => {
       defaultSortOrder: 'descend' as const,
     },
     {
-      title: "Address",
-      dataIndex: "address",
-      key: "address",
-      sorter: (a: YearlySummary, b: YearlySummary) => compareHouseholdAddresses(a, b),
-      render: (_: unknown, record: YearlySummary) => renderAddressCell(record, true),
+      title: "Location",
+      dataIndex: "location",
+      key: "location",
+      sorter: (a: YearlySummary, b: YearlySummary) => compareHouseholdLocations(a, b),
+      render: (_: unknown, record: YearlySummary) => renderLocationCell(record, true),
     },
     {
       title: "Residents",
@@ -292,7 +292,7 @@ const Charges: React.FC = () => {
             icon={<FilePdfOutlined />}
             loading={exporting === `${record.year}-${record.group_key}`}
             disabled={exporting !== null}
-            aria-label={`Export the ${record.year} report of ${record.address}${who} as PDF`}
+            aria-label={`Export the ${record.year} report of ${record.location}${who} as PDF`}
             onClick={() => exportReport(record)}
           >
             PDF

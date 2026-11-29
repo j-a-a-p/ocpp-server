@@ -23,7 +23,7 @@ with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0
 import constants
 import dependencies
 import invite
-from models import Card, ChargeTransaction, Household, PowerLog, RefusedCard, Resident, ResidentStatus, parse_roles
+from models import Card, ChargeTransaction, Household, Location, PowerLog, RefusedCard, Resident, ResidentStatus, parse_roles
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "db" / "migrations"
 API_KEY = "test-api-key-for-the-machine-endpoints"
@@ -107,7 +107,29 @@ def api_key_headers():
 
 
 @pytest.fixture
-def make_resident(db):
+def make_location(db):
+    """A location with an address, a description or both. The same place twice gives the same location."""
+
+    def make(street_name=None, house_number=None, house_number_suffix=None, zip_code=None, city=None, description=None) -> Location:
+        identity = Location.identity_of(street_name, house_number, house_number_suffix, description)
+        for location in db.query(Location).all():
+            if location.identity == identity:
+                return location
+        if street_name is None and description is None:
+            description = f"Unit {db.query(Location).count() + 1}"
+        location = Location(
+            street_name=street_name, house_number=house_number, house_number_suffix=house_number_suffix,
+            zip_code=zip_code, city=city, description=description,
+        )
+        db.add(location)
+        db.commit()
+        return location
+
+    return make
+
+
+@pytest.fixture
+def make_resident(db, make_location):
     def make(
         email="resident@example.com",
         full_name="Test Resident",
@@ -118,6 +140,9 @@ def make_resident(db):
         house_number_suffix=None,
         zip_code=None,
         city=None,
+        description=None,
+        location=None,
+        location_id=None,
         residency_start_date=None,
         residency_end_date=None,
         household_id=None,
@@ -125,18 +150,24 @@ def make_resident(db):
         is_main_member=None,
         **extra,
     ) -> Resident:
-        """By default a manager who is also a resident, like every account that existed before roles."""
+        """By default a manager who is also a resident, like every account that existed before roles. A household
+        is at the given location, or at the place given by the address and description, or at a location of its own."""
+
+        def location_id_of_new_household() -> int:
+            if location_id is not None:
+                return location_id
+            return (location or make_location(
+                street_name=street_name, house_number=house_number, house_number_suffix=house_number_suffix,
+                zip_code=zip_code, city=city, description=description,
+            )).id
+
         if household_id is None and household_head_id is not None:
             head = db.get(Resident, household_head_id)
             if head and head.household_id is not None:
                 household_id = head.household_id
             else:
                 household = Household(
-                    street_name=street_name,
-                    house_number=house_number,
-                    house_number_suffix=house_number_suffix,
-                    zip_code=zip_code,
-                    city=city,
+                    location_id=location_id_of_new_household(),
                     start_date=residency_start_date,
                     end_date=residency_end_date,
                 )
@@ -147,11 +178,7 @@ def make_resident(db):
                 is_main_member = False
         elif household_id is None and "resident" in parse_roles(roles):
             household = Household(
-                street_name=street_name,
-                house_number=house_number,
-                house_number_suffix=house_number_suffix,
-                zip_code=zip_code,
-                city=city,
+                location_id=location_id_of_new_household(),
                 start_date=residency_start_date,
                 end_date=residency_end_date,
             )

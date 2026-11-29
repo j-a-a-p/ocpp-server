@@ -43,8 +43,8 @@ const slugify = (value: string): string =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
 
-export const reportFileName = (report: Pick<YearlyReport, "address" | "year" | "main_resident">): string => {
-  const slug = slugify(report.address) || "address";
+export const reportFileName = (report: Pick<YearlyReport, "location" | "year" | "main_resident">): string => {
+  const slug = slugify(report.location) || "location";
   const memberSlug = report.main_resident ? slugify(report.main_resident) : "";
   return memberSlug
     ? `charging-report-${report.year}-${slug}-${memberSlug}.pdf`
@@ -62,13 +62,13 @@ const formatDuration = (started: Date, ended: Date | null): string => {
 const formatTimes = (started: Date, ended: Date | null): string =>
   ended ? `${dayjs(started).format("HH:mm")} - ${dayjs(ended).format("HH:mm")}` : dayjs(started).format("HH:mm");
 
-/** A nice report of what was charged at one address in one year, and what has to be paid for it. */
+/** A nice report of what was charged at one location in one year, and what has to be paid for it. */
 export const createYearlyReportPdf = async (report: YearlyReport): Promise<jsPDF> => {
   // Loaded when a report is made, so the PDF library is not part of the pages that do not need it.
   const [{ jsPDF }, { default: autoTable }] = await Promise.all([import("jspdf"), import("jspdf-autotable")]);
 
   const doc = new jsPDF({ unit: "mm", format: "a4" });
-  const name = toPdfText(report.address);
+  const name = toPdfText(report.location);
   const title = `Charging report ${report.year}`;
   const text = (value: string, x: number, y: number, align: "left" | "right" = "left") =>
     doc.text(value, x, y, { align });
@@ -229,7 +229,7 @@ export const createYearlyReportPdf = async (report: YearlyReport): Promise<jsPDF
 
   sectionTitle("When you charged");
   y += 3;
-  // Who charged is only worth a column when more than one person lives at the address.
+  // Who charged is only worth a column when more than one person lives at the location.
   const showResident = report.residents.length > 1;
   const numberColumns = showResident ? [6, 7] : [5, 6];
   autoTable(doc, {

@@ -16,19 +16,19 @@ describe("isAuthenticated", () => {
     expect(await isAuthenticated()).toEqual({ isAuthenticated: true, serverAvailable: true });
   });
 
-  it("returns the signed in account with its roles and address", async () => {
+  it("returns the signed in account with its roles and location", async () => {
     mockFetch({
       "GET /auth/validate": json({
         resident_id: 1, email: "anna@example.com", full_name: "Anna", status: "active",
-        roles: ["resident"], household_head_id: 4, street_name: "Hoofdstraat", house_number: "12", house_number_suffix: null,
-        zip_code: "3511 AB", city: "Utrecht",
+        roles: ["resident"], household_head_id: 4, location_id: 1,
+        location: { id: 1, label: "Hoofdstraat 12", street_name: "Hoofdstraat", house_number: "12", house_number_suffix: null, zip_code: "3511 AB", city: "Utrecht", description: null },
       }),
     });
 
     expect(await isAuthenticated()).toMatchObject({
       isAuthenticated: true,
       serverAvailable: true,
-      user: { roles: ["resident"], household_head_id: 4, street_name: "Hoofdstraat", house_number: "12", house_number_suffix: null, zip_code: "3511 AB", city: "Utrecht" },
+      user: { roles: ["resident"], household_head_id: 4, location_id: 1, location: { label: "Hoofdstraat 12" } },
     });
   });
 

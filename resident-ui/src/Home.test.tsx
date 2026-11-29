@@ -41,7 +41,7 @@ const logout = vi.fn(async () => {});
 
 const resident: AuthUser = {
   resident_id: 1, email: "anna@example.com", full_name: "Anna", roles: ["resident"], household_head_id: null,
-  street_name: "Hoofdstraat", house_number: "12", house_number_suffix: "A", zip_code: "3511 AB", city: "Utrecht",
+  location_id: 1, location: { id: 1, label: "Hoofdstraat 12 A", street_name: "Hoofdstraat", house_number: "12", house_number_suffix: "A", zip_code: "3511 AB", city: "Utrecht", description: null },
 };
 
 const signedInAs = (user: AuthUser | null) =>
@@ -144,7 +144,7 @@ describe("Home (the resident portal)", () => {
   });
 
   describe("household members", () => {
-    const members = [{ id: 7, full_name: "Bob Brown", email: "bob@example.com", status: "invited", street_name: "Hoofdstraat", house_number: "12", house_number_suffix: "A", zip_code: "3511 AB", city: "Utrecht" }];
+    const members = [{ id: 7, full_name: "Bob Brown", email: "bob@example.com", status: "invited", location_id: 1, location: null }];
 
     it("lists the household members of a resident", async () => {
       stack({ "GET /residents/household-members": json(members) });
@@ -157,7 +157,7 @@ describe("Home (the resident portal)", () => {
       expect(within(card).getByText("Invited")).toBeInTheDocument();
     });
 
-    it("invites a household member without asking for an address, which is the address of the resident", async () => {
+    it("invites a household member without asking for a location, which is the location of the resident", async () => {
       let list: typeof members = [];
       const fetchMock = stack({
         "GET /residents/household-members": () => json(list),
@@ -169,7 +169,7 @@ describe("Home (the resident portal)", () => {
       renderWithProviders(<Home />);
 
       await userEvent.click(await screen.findByRole("button", { name: /invite/i }));
-      expect(screen.getByText("(Hoofdstraat 12 A, 3511 AB Utrecht)")).toBeInTheDocument();
+      expect(screen.getByText("(Hoofdstraat 12 A)")).toBeInTheDocument();
       expect(screen.queryByLabelText("Street name")).not.toBeInTheDocument();
       await userEvent.type(screen.getByLabelText("Full name"), "Bob Brown");
       await userEvent.type(screen.getByLabelText("Email"), "bob@example.com");
@@ -197,13 +197,13 @@ describe("Home (the resident portal)", () => {
       expect(screen.getByLabelText("Full name")).toHaveValue("Bob Brown");
     });
 
-    it("cannot invite while the address of the resident is not known", async () => {
-      signedInAs({ ...resident, street_name: null, house_number: null, house_number_suffix: null, zip_code: null, city: null });
+    it("cannot invite while the location of the resident is not known", async () => {
+      signedInAs({ ...resident, location_id: null, location: null });
       stack({ "GET /residents/household-members": json([]) });
 
       renderWithProviders(<Home />);
 
-      expect(await screen.findByText(/address is not known yet/i)).toBeInTheDocument();
+      expect(await screen.findByText(/location is not known yet/i)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /invite/i })).toBeDisabled();
     });
 

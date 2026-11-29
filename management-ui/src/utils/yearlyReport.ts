@@ -1,5 +1,5 @@
 import type { ChargeTransaction } from "../services/chargeTransactionService";
-import { addressKey, addressLabel } from "./address";
+import { locationKey, locationLabel } from "./location";
 import { parseUtc } from "./dates";
 
 export interface ReportSession {
@@ -24,9 +24,9 @@ export interface ReportMonth {
 }
 
 export interface YearlyReport {
-  /** The address the report is about, as shown. */
-  address: string;
-  address_key: string;
+  /** The location the report is about, as shown. */
+  location: string;
+  location_key: string;
   household_id?: number | null;
   /** The main member who receives invoices and updates. */
   main_resident?: string | null;
@@ -53,11 +53,11 @@ const MONTH_NAMES = [
 ];
 
 /**
- * Grouping key for billing: splits consecutive households at the same address by household_id,
- * falling back to addressKey when no household_id is present.
+ * Grouping key for billing: splits consecutive households at the same location by household_id,
+ * falling back to locationKey when no household_id is present.
  */
-export const billingGroupKey = (transaction: Pick<ChargeTransaction, "household_id" | "street_name" | "house_number" | "house_number_suffix">): string =>
-  transaction.household_id != null ? `household:${transaction.household_id}` : addressKey(transaction);
+export const billingGroupKey = (transaction: Pick<ChargeTransaction, "household_id" | "location_id">): string =>
+  transaction.household_id != null ? `household:${transaction.household_id}` : locationKey(transaction);
 
 const clipPeriodToYear = (year: number, startDate?: string | null, endDate?: string | null) => {
   const yearStart = `${year}-01-01`;
@@ -68,7 +68,7 @@ const clipPeriodToYear = (year: number, startDate?: string | null, endDate?: str
 };
 
 /**
- * Everything charged by one household (or address) in one year. Follows the same rules as the yearly
+ * Everything charged by one household (or location) in one year. Follows the same rules as the yearly
  * summaries on the Charges page (a charge that delivered no energy does not count, the year is the year the charge started),
  * so the totals of the report match the totals of that table.
  */
@@ -81,7 +81,7 @@ export const buildYearlyReport = (
   const matches = (transaction: ChargeTransaction) =>
     group_key.startsWith("household:")
       ? billingGroupKey(transaction) === group_key
-      : addressKey(transaction) === group_key;
+      : locationKey(transaction) === group_key;
 
   const matching = transactions.filter(matches);
   const sessions: ReportSession[] = matching
@@ -116,8 +116,8 @@ export const buildYearlyReport = (
   const { period_start, period_end } = clipPeriodToYear(year, sample?.residency_start_date, sample?.residency_end_date);
 
   return {
-    address: addressLabel(sample ?? {}),
-    address_key: sample ? addressKey(sample) : group_key,
+    location: locationLabel(sample?.location),
+    location_key: sample ? locationKey(sample) : group_key,
     household_id: sample?.household_id ?? null,
     main_resident: sample?.main_resident_name ?? null,
     main_resident_email: sample?.main_resident_email ?? null,

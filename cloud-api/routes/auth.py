@@ -5,6 +5,7 @@ from crud import get_resident_by_email, update_resident
 from invite import generate_invitation_token, send_login_email, generate_auth_token, verify_auth_token
 from datetime import datetime, timedelta
 from models import ResidentStatus, Resident, Role
+from schemas import LocationInfo
 from constants import JWT_EXPIRATION_DAYS
 from security import request_is_https
 import logging
@@ -170,9 +171,6 @@ def validate_token(
         "residency_start_date": resident.residency_start_date.isoformat() if resident.residency_start_date else None,
         "residency_end_date": resident.residency_end_date.isoformat() if resident.residency_end_date else None,
         "residency_state": resident.residency_state,
-        "street_name": resident.street_name,
-        "house_number": resident.house_number,
-        "house_number_suffix": resident.house_number_suffix,
-        "zip_code": resident.zip_code,
-        "city": resident.city,
+        "location_id": resident.location_id,
+        "location": LocationInfo.model_validate(resident.location).model_dump() if resident.location else None,
     } 

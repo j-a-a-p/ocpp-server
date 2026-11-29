@@ -7,6 +7,8 @@ import AppLayout from "./AppLayout";
 import Dashboard from "./Dashboard";
 
 const Residents = lazy(() => import("./Residents"));
+const Households = lazy(() => import("./Households"));
+const Locations = lazy(() => import("./Locations"));
 const Charges = lazy(() => import("./Charges"));
 const PowerLogs = lazy(() => import("./PowerLogs"));
 const Stations = lazy(() => import("./Stations"));
@@ -25,6 +27,8 @@ function App() {
           }>
             <Route index element={<Dashboard />} />
             <Route path="residents" element={<Residents />} />
+            <Route path="households" element={<Households />} />
+            <Route path="locations" element={<Locations />} />
             <Route path="charges" element={<Charges />} />
             <Route path="power-logs" element={<PowerLogs />} />
             <Route path="stations" element={<Stations />} />

@@ -52,15 +52,15 @@ The login links in the emails follow `WEB_PORT` automatically.
 
 ## The users
 
-| User | Email | Roles | Address | Cards |
+| User | Email | Roles | Location | Cards |
 | --- | --- | --- | --- | --- |
-| Alice Anderson | alice@example.com | manager, resident | Hoofdstraat 12, 3511 AB Utrecht | `04A1B2C3D4E5F6` (Tesla Model 3) |
-| Bob Brown | bob@example.com | resident (household member of Alice) | Hoofdstraat 12, 3511 AB Utrecht | `04B1B2C3D4E5F7` (Renault Zoe) |
-| Carol Clark | carol@example.com | resident | Kerkstraat 3 A, 3512 CD Utrecht | `04C1B2C3D4E5F8` (Nissan Leaf), `04C1B2C3D4E5F9` (visitor card) |
+| Alice Anderson | alice@example.com | manager, resident | Hoofdstraat 12 | `04A1B2C3D4E5F6` (Tesla Model 3) |
+| Bob Brown | bob@example.com | resident (household member of Alice) | Hoofdstraat 12 | `04B1B2C3D4E5F7` (Renault Zoe) |
+| Carol Clark | carol@example.com | resident | Kerkstraat 3 A | `04C1B2C3D4E5F8` (Nissan Leaf), `04C1B2C3D4E5F9` (visitor card) |
 | Dave Dunn | dave@example.com | manager only | none | none (a manager who is not a resident cannot charge) |
 
 Only managers can open the management portal (others see "No access", and the management login email is not
-sent to them). Residents can invite their household members in the resident portal, who live at the same address.
+sent to them). Residents can invite their household members in the resident portal, who live at the same location. The locations "Unit A" and "Kerkstraat 5, Back house" are seeded too, without a household, so the Locations page shows vacant locations too.
 
 There are two ways to log in:
 

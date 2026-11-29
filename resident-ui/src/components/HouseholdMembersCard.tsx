@@ -9,8 +9,8 @@ const { Text } = Typography;
 interface HouseholdMembersCardProps {
   members: HouseholdMember[];
   loading: boolean;
-  /** The address of the resident, which is the address of every household member. Null when it is not known. */
-  address: string | null;
+  /** The location of the resident, which is the location of every household member. Null when it is not known. */
+  location: string | null;
   /** Returns whether the invitation was sent. */
   onInvite: (member: { full_name: string; email: string }) => Promise<boolean>;
 }
@@ -20,7 +20,7 @@ const statusTags: Record<string, { color: string; label: string }> = {
   INVITED: { color: "warning", label: "Invited" },
 };
 
-const HouseholdMembersCard: React.FC<HouseholdMembersCardProps> = ({ members, loading, address, onInvite }) => {
+const HouseholdMembersCard: React.FC<HouseholdMembersCardProps> = ({ members, loading, location, onInvite }) => {
   const { token } = theme.useToken();
   const [open, setOpen] = useState(false);
   const [sending, setSending] = useState(false);
@@ -55,7 +55,7 @@ const HouseholdMembersCard: React.FC<HouseholdMembersCardProps> = ({ members, lo
       extra={
         <Flex align="center" gap={8}>
           <Tag>{formatInteger(members.length)}</Tag>
-          <Button type="primary" icon={<UserAddOutlined />} disabled={!address} onClick={() => setOpen(true)}>
+          <Button type="primary" icon={<UserAddOutlined />} disabled={!location} onClick={() => setOpen(true)}>
             Invite
           </Button>
         </Flex>
@@ -63,9 +63,9 @@ const HouseholdMembersCard: React.FC<HouseholdMembersCardProps> = ({ members, lo
       loading={loading}
       style={{ height: "100%" }}
     >
-      {!address && (
+      {!location && (
         <Typography.Paragraph type="secondary">
-          Your address is not known yet. Ask a manager to add it, then you can invite your household.
+          Your location is not known yet. Ask a manager to add it, then you can invite your household.
         </Typography.Paragraph>
       )}
       {members.length === 0 ? (
@@ -98,8 +98,8 @@ const HouseholdMembersCard: React.FC<HouseholdMembersCardProps> = ({ members, lo
         forceRender
       >
         <Typography.Paragraph type="secondary">
-          They receive an email with a link to activate their account. They live at your address
-          {address ? <strong>{` (${address})`}</strong> : null} and can charge with their own cards.
+          They receive an email with a link to activate their account. They live at your location
+          {location ? <strong>{` (${location})`}</strong> : null} and can charge with their own cards.
         </Typography.Paragraph>
         <Form form={form} layout="vertical">
           <Form.Item name="full_name" label="Full name" rules={[{ required: true, message: "Please enter full name" }]}>

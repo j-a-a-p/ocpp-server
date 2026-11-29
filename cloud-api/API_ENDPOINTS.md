@@ -27,12 +27,12 @@
    **Invite** (manager): `POST /residents/` with
    ```json
    { "full_name": "Anna", "email": "anna@example.com", "roles": ["resident"],
-     "street_name": "Hoofdstraat", "house_number": "12", "house_number_suffix": "A",
-     "zip_code": "3511 AB", "city": "Utrecht" }
+     "location_id": 3 }
    ```
-   A resident needs `street_name`, `house_number`, `zip_code` and `city`. The suffix is optional. A manager who is not a resident needs no address.
+   A resident needs a `location_id` (answers 404 when the location does not exist). A manager who is not a resident needs no location.
+   Residents are returned with `location_id` and a `location` object (see Locations below).
 
-   **Edit** (manager): `PUT /residents/{resident_id}` with `full_name`, `roles` and the address. Answers 409 when it would remove the
+   **Edit** (manager): `PUT /residents/{resident_id}` with `full_name`, `roles` and the `location_id`. Answers 409 when it would remove the
    last active manager, or the resident role of someone who still has household members.
 
    **Invite again** (manager): `POST /residents/{resident_id}/send-invitation` mails a new invitation to an account that has not
@@ -42,10 +42,34 @@
    gets both. Everybody activates through the same link; activating answers `{ "message": ..., "roles": [...] }` so the portal can
    send a manager who cannot charge on to the management portal.
 
-   **Address options** (manager): `GET /residents/address-options` returns the distinct addresses in use.
-
    **Household members** (resident): `GET /residents/household-members` and `POST /residents/household-members` with
-   `{ "full_name": "Bob", "email": "bob@example.com" }`. The member gets the address of the resident who invites.
+   `{ "full_name": "Bob", "email": "bob@example.com" }`. The member gets the location of the resident who invites.
+
+### Locations Endpoints (manager)
+
+Locations are fixed and maintained by management. A location is an address, a description such as "Unit A", or both; every
+household is connected to one.
+
+- `GET /locations/` lists the locations in display order, each with `id`, `street_name`, `house_number`, `house_number_suffix`,
+  `zip_code`, `city`, `description`, `label`, `household_count` (every household that ever lived there) and `current_household_id`.
+  The `label` is concise and depends on what is filled in: `Hoofdstraat 12 A`, `Unit A` or `Hoofdstraat 12 A, Unit A`.
+- `POST /locations/` (201) and `PUT /locations/{location_id}` take the same fields without the label. A location needs a street name or
+  a description; a house number needs a street name, a suffix needs a house number, zip code and city need a street name. Answers 409
+  when the location already exists (compared without case).
+- `DELETE /locations/{location_id}` (204) answers 409 while a household is connected to the location.
+
+### Households Endpoints (manager)
+
+- `GET /households/` lists every household, by location: `location_id`, `location`, `start_date`, `end_date`, `state` (`upcoming`, `active` or `ended`
+  today), the `members` (main member first), `last_charged_at` (the last charge of any member that delivered energy) and `charging`
+  (charged in the last 30 days).
+- `GET /households/summary` returns `active_households`, `upcoming_households`, `ended_households`, `charging_households` (a charge in
+  the last `activity_days` = 30 days) and `changes`: the residencies that `start` or `end` within `change_window_days` = 30 days before
+  or after today, in date order.
+- `PUT /households/{household_id}` changes the `location_id` and `start_date` / `end_date` (all optional, `null` clears a date).
+  Answers 404 for an unknown location, 409 when the residency would overlap another household at the location, 400 when the end
+  date is before the start date.
+- `POST /households/{household_id}/members` invites a household member, `PUT /households/{household_id}/termination` sets the end date.
 
 3. **Activate resident account with token**
    ```
@@ -147,11 +171,17 @@ fetch('https://apt.aircokopen.nu/api/cards/refused', {
   "email": "john@example.com",
   "status": "active",
   "roles": ["manager", "resident"],
-  "street_name": "Hoofdstraat",
-  "house_number": "12",
-  "house_number_suffix": null,
-  "zip_code": "3511 AB",
-  "city": "Utrecht",
+  "location_id": 3,
+  "location": {
+    "id": 3,
+    "street_name": "Hoofdstraat",
+    "house_number": "12",
+    "house_number_suffix": null,
+    "zip_code": "3511 AB",
+    "city": "Utrecht",
+    "description": null,
+    "label": "Hoofdstraat 12"
+  },
   "household_head_id": null,
   "invite_expires_at": null
 }

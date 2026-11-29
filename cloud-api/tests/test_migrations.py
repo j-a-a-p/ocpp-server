@@ -96,6 +96,72 @@ def test_v20_migrates_existing_residents_and_household_members_to_households(tmp
         connection.execute("UPDATE residents SET is_main_member = 1 WHERE id = 2")
 
 
+def test_v21_gives_every_household_a_location(tmp_path):
+    connection = database_before(tmp_path, 21)
+    connection.execute("PRAGMA foreign_keys = ON")
+    households = [
+        (1, "Hoofdstraat", "12", "A", "3511 AB", "Utrecht"),
+        (2, "hoofdstraat", "12", "a", None, None),  # the same place, spelled differently: an earlier residency
+        (3, "Hoofdstraat", "12", None, "3511 AB", "Utrecht"),  # another suffix, another place
+        (4, "Kerkstraat", "3", None, None, None),
+        (5, None, None, None, None, None),  # never had an address
+    ]
+    for household in households:
+        connection.execute(
+            "INSERT INTO households (id, street_name, house_number, house_number_suffix, zip_code, city) VALUES (?, ?, ?, ?, ?, ?)",
+            household,
+        )
+
+    connection.executescript((MIGRATIONS / "V21__add_locations.sql").read_text())
+
+    locations = {
+        row[0]: row[1:]
+        for row in connection.execute(
+            "SELECT id, street_name, house_number, house_number_suffix, zip_code, city, description FROM locations"
+        )
+    }
+    by_household = dict(connection.execute("SELECT id, location_id FROM households"))
+    assert len(locations) == 4
+    assert by_household[1] == by_household[2]
+    assert len({by_household[number] for number in (1, 3, 4, 5)}) == 4
+    assert locations[by_household[1]][:3] == ("Hoofdstraat", "12", "A")
+    assert locations[by_household[4]][:3] == ("Kerkstraat", "3", None)
+    assert locations[by_household[5]] == (None, None, None, None, None, "Unknown location")
+
+    # The address now lives on the location only: the legacy columns and their index are gone.
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(households)")}
+    assert columns == {"id", "start_date", "end_date", "location_id"}
+    assert connection.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_households_address'"
+    ).fetchall() == []
+
+
+def test_v21_adds_no_unknown_location_when_every_household_has_an_address(tmp_path):
+    connection = database_before(tmp_path, 21)
+    connection.execute("INSERT INTO households (id, street_name, house_number) VALUES (1, 'Hoofdstraat', '12')")
+
+    connection.executescript((MIGRATIONS / "V21__add_locations.sql").read_text())
+
+    assert connection.execute("SELECT street_name, description FROM locations").fetchall() == [("Hoofdstraat", None)]
+
+
+def test_a_location_needs_an_address_or_a_description_and_is_unique(tmp_path):
+    import pytest
+
+    connection = database_before(tmp_path, 22)
+
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO locations (zip_code, city) VALUES ('3511 AB', 'Utrecht')")
+
+    connection.execute("INSERT INTO locations (street_name, house_number) VALUES ('Hoofdstraat', '12')")
+    connection.execute("INSERT INTO locations (street_name, house_number, description) VALUES ('Hoofdstraat', '12', 'Unit A')")
+    connection.execute("INSERT INTO locations (description) VALUES ('Unit A')")
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO locations (street_name, house_number) VALUES ('HOOFDSTRAAT', '12')")
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO locations (description) VALUES ('unit a')")
+
+
 def test_v11_counts_the_steps_upwards_and_ignores_drops(tmp_path):
     connection = database_before(tmp_path, 11)
     add_session(connection, 1, [1.0, 2.5, 4.0, 0.5, 1.5], stored_total=1.5)  # counter restarted after a pause

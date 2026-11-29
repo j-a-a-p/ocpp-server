@@ -14,6 +14,17 @@ export const getAuthToken = (): string | null => {
   return null;
 };
 
+export interface UserLocation {
+  id: number;
+  label: string;
+  street_name: string | null;
+  house_number: string | null;
+  house_number_suffix: string | null;
+  zip_code: string | null;
+  city: string | null;
+  description: string | null;
+}
+
 /** The signed in account, as /auth/validate returns it. */
 export interface AuthUser {
   resident_id: number;
@@ -27,11 +38,9 @@ export interface AuthUser {
   residency_start_date?: string | null;
   residency_end_date?: string | null;
   residency_state?: 'upcoming' | 'active' | 'ended' | null;
-  street_name: string | null;
-  house_number: string | null;
-  house_number_suffix: string | null;
-  zip_code: string | null;
-  city: string | null;
+  location_id: number | null;
+  /** Where the resident lives. The label is what to show: street and number, a description, or both. */
+  location: UserLocation | null;
 }
 
 export interface AuthResult {
@@ -53,11 +62,8 @@ const readUser = async (response: Response): Promise<AuthUser | undefined> => {
         residency_start_date: data.residency_start_date ?? null,
         residency_end_date: data.residency_end_date ?? null,
         residency_state: data.residency_state ?? null,
-        street_name: data.street_name ?? null,
-        house_number: data.house_number ?? null,
-        house_number_suffix: data.house_number_suffix ?? null,
-        zip_code: data.zip_code ?? null,
-        city: data.city ?? null,
+        location_id: data.location_id ?? null,
+        location: data.location ?? null,
       };
     }
   } catch {

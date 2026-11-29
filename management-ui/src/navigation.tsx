@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import {
   BarChartOutlined,
   DashboardOutlined,
+  EnvironmentOutlined,
+  HomeOutlined,
   ProfileOutlined,
   SettingOutlined,
   TeamOutlined,
@@ -19,6 +21,8 @@ export interface NavItem {
 export const navItems: NavItem[] = [
   { path: "/", label: "Dashboard", title: "Dashboard", icon: <DashboardOutlined /> },
   { path: "/residents", label: "Residents", title: "Residents", icon: <TeamOutlined /> },
+  { path: "/households", label: "Households", title: "Households", icon: <HomeOutlined /> },
+  { path: "/locations", label: "Locations", title: "Locations", icon: <EnvironmentOutlined /> },
   { path: "/charges", label: "Charges", title: "Charge reports", icon: <ThunderboltOutlined /> },
   { path: "/power-logs", label: "Power logs", title: "Power log analytics", icon: <BarChartOutlined /> },
   { path: "/stations", label: "Stations", title: "Charging stations", icon: <WifiOutlined /> },

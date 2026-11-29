@@ -1,0 +1,25 @@
+---
+description: Keep doc/data-model.md in sync when the database schema or models change
+globs: cloud-api/models.py,station-controller/models.py,cloud-api/db/migrations/**
+alwaysApply: false
+---
+
+# Keep the data model document up to date
+
+`doc/data-model.md` describes all tables, columns, indexes and relationships (with a Mermaid ER diagram).
+
+Whenever you change the data model, regenerate `doc/data-model.md` in the same change. A data model change is any of:
+
+- a new or edited migration in `cloud-api/db/migrations/`
+- a change to `cloud-api/models.py` or `station-controller/models.py` (tables, columns, types, nullability,
+  defaults, indexes, foreign keys, relationships, enums that are stored in a column)
+
+How to update:
+
+1. Derive the current schema from the migrations (the real schema) and check it against `cloud-api/models.py`.
+2. Update the ER diagram, the table sections (columns, nullability, notes, indexes), the "Deleting data" section and the
+   "Differences in the station controller models" section so they match.
+3. Move dropped or unused columns to the "Legacy columns" note instead of silently removing them if they still exist in the database.
+4. Update the "Last migration covered" line to the highest migration number.
+
+Do not finish a data model change without this update.

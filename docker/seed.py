@@ -31,9 +31,28 @@ def power_at(fraction: float, max_kw: float, rng: random.Random) -> float:
     return round(max_kw * level * rng.uniform(0.97, 1.0), 2)
 
 
+def seed_location(cur: sqlite3.Cursor, location: dict) -> int:
+    """The id of the location, which is added when it does not exist yet (street, number, suffix and description, ignoring case)."""
+    parts = [location.get(name) for name in ("street_name", "house_number", "house_number_suffix", "description")]
+    existing = cur.execute(
+        "SELECT id FROM locations WHERE lower(coalesce(street_name, '')) = lower(?) AND lower(coalesce(house_number, '')) = lower(?)"
+        " AND lower(coalesce(house_number_suffix, '')) = lower(?) AND lower(coalesce(description, '')) = lower(?)",
+        [part or "" for part in parts],
+    ).fetchone()
+    if existing:
+        return existing[0]
+    cur.execute(
+        "INSERT INTO locations (street_name, house_number, house_number_suffix, zip_code, city, description) VALUES (?, ?, ?, ?, ?, ?)",
+        (*parts[:3], location.get("zip_code"), location.get("city"), parts[3]),
+    )
+    return cur.lastrowid
+
+
 def seed_residents(cur: sqlite3.Cursor, data: dict) -> list[tuple[str, str]]:
     """Returns (rfid, name) of every card of the seeded residents."""
     cards = []
+    for location in data.get("locations", []):
+        seed_location(cur, location)
     for resident in data["residents"]:
         existing = cur.execute("SELECT id FROM residents WHERE email = ?", (resident["email"],)).fetchone()
         if existing:
@@ -49,13 +68,10 @@ def seed_residents(cur: sqlite3.Cursor, data: dict) -> list[tuple[str, str]]:
                 ).fetchone()
                 household_id = row[0] if row else None
             elif "resident" in roles:
-                address = resident.get("address", {})
                 cur.execute(
-                    "INSERT INTO households (street_name, house_number, house_number_suffix, zip_code, city, start_date, end_date)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO households (location_id, start_date, end_date) VALUES (?, ?, ?)",
                     (
-                        address.get("street_name"), address.get("house_number"), address.get("house_number_suffix"),
-                        address.get("zip_code"), address.get("city"),
+                        seed_location(cur, resident["location"]),
                         resident.get("residency_start_date"), resident.get("residency_end_date"),
                     ),
                 )

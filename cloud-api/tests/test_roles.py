@@ -6,6 +6,9 @@ from models import Role, format_roles, parse_roles
 MANAGEMENT_ENDPOINTS = [
     ("GET", "/residents/"),
     ("GET", "/residents/address-options"),
+    ("GET", "/households/"),
+    ("GET", "/households/summary"),
+    ("PUT", "/households/1"),
     ("POST", "/households/1/members"),
     ("PUT", "/households/1/termination"),
     ("GET", "/cards/"),

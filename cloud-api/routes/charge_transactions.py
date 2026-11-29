@@ -2,7 +2,7 @@ from collections import defaultdict
 from fastapi import APIRouter, HTTPException, Security, Depends
 from sqlalchemy.orm import Session, selectinload
 from typing import List
-from schemas import ChargeTransactionResponse
+from schemas import ChargeTransactionResponse, LocationInfo
 from models import ChargeTransaction, Card, Household, PowerLog, Resident
 from dependencies import get_db_dependency, get_authenticated_active_resident, require_manager
 from security import verify_api_key
@@ -129,7 +129,10 @@ def get_all_charge_transactions(
         db.query(ChargeTransaction, Card.name, Resident)
         .join(Card, ChargeTransaction.rfid == Card.rfid)
         .join(Resident, Card.resident_id == Resident.id)
-        .options(selectinload(Resident.household).selectinload(Household.members))
+        .options(
+            selectinload(Resident.household).selectinload(Household.members),
+            selectinload(Resident.household).selectinload(Household.location),
+        )
         .order_by(ChargeTransaction.created.desc())
         .all()
     )
@@ -160,12 +163,9 @@ def get_all_charge_transactions(
             "main_resident_email": main.email if main else resident.email,
             "residency_start_date": household.start_date.isoformat() if household and household.start_date else None,
             "residency_end_date": household.end_date.isoformat() if household and household.end_date else None,
-            # The household address: the Charges page groups charges per household.
-            "street_name": resident.street_name,
-            "house_number": resident.house_number,
-            "house_number_suffix": resident.house_number_suffix,
-            "zip_code": resident.zip_code,
-            "city": resident.city,
+            # The household location: the Charges page groups charges per household.
+            "location_id": resident.location_id,
+            "location": LocationInfo.model_validate(household.location).model_dump() if household else None,
             "card_name": card_name,
             "total_cost": total_power_log_cost(logs, prices),
         })

@@ -3,7 +3,6 @@ import { Alert, App, Col, Row } from "antd";
 import dayjs from "dayjs";
 import { useAuth } from "./contexts/AuthContext";
 import { getHouseholdMembers, inviteHouseholdMember, type HouseholdMember } from "./services/householdService";
-import { formatAddress } from "./utils/address";
 import HouseholdMembersCard from "./components/HouseholdMembersCard";
 import UpcomingResidencyLanding from "./components/UpcomingResidencyLanding";
 import { calculateMonthlyEnergyStats, getAllCurrentResidentTransactions, type ChargeTransaction } from "./services/chargeTransactionService";
@@ -30,7 +29,7 @@ const Home: React.FC = () => {
   const isMainMember = user ? (user.is_main_member ?? user.household_head_id === null) : false;
   // Only the main member of an active or upcoming household can invite household members.
   const canInviteHousehold = isResident && user !== null && isMainMember && !isEnded;
-  const address = user ? formatAddress(user) : null;
+  const location = user?.location?.label ?? null;
   const [householdMembers, setHouseholdMembers] = useState<HouseholdMember[]>([]);
   const [householdLoading, setHouseholdLoading] = useState(true);
   const station = useStationStatus();
@@ -173,7 +172,7 @@ const Home: React.FC = () => {
             <Col span={24}>
               <UpcomingResidencyLanding
                 fullName={user.full_name}
-                address={address}
+                location={location}
                 startDate={user.residency_start_date}
                 isMainMember={isMainMember}
               />
@@ -183,7 +182,7 @@ const Home: React.FC = () => {
                 <HouseholdMembersCard
                   members={householdMembers}
                   loading={householdLoading}
-                  address={address}
+                  location={location}
                   onInvite={handleInviteHouseholdMember}
                 />
               </Col>
@@ -248,7 +247,7 @@ const Home: React.FC = () => {
               <HouseholdMembersCard
                 members={householdMembers}
                 loading={householdLoading}
-                address={address}
+                location={location}
                 onInvite={handleInviteHouseholdMember}
               />
             </Col>
