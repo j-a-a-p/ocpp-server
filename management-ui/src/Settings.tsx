@@ -7,7 +7,6 @@ import EnergyPriceCard from "./components/EnergyPriceCard";
 import PetrolPriceCard from "./components/PetrolPriceCard";
 import PriceComparisonCard from "./components/PriceComparisonCard";
 import PricingStrategiesCard from "./components/PricingStrategiesCard";
-import type { EnergyPriceType } from "./services/energyPriceService";
 import dayjs from "dayjs";
 import { parseUtc } from "./utils/dates";
 import { formatEuro, formatNumber } from "./utils/format";
@@ -36,10 +35,6 @@ const Settings: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(true);
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [form] = Form.useForm();
-  // The pricing strategies that are switched off cannot be chosen in the energy price. The version makes the
-  // strategies card read again after the energy price was saved, since that can change the strategy in use.
-  const [disabledTypes, setDisabledTypes] = useState<EnergyPriceType[]>([]);
-  const [strategiesVersion, setStrategiesVersion] = useState(0);
 
   const normaalTotal = Form.useWatch("kwh_price", form);
   const dalTotal = Form.useWatch("kwh_price_dal", form);
@@ -236,11 +231,8 @@ const Settings: React.FC = () => {
       </Modal>
     </Card>
     <PriceComparisonCard />
-    <PricingStrategiesCard
-      refreshKey={strategiesVersion}
-      onChange={(strategies) => setDisabledTypes(strategies.filter((strategy) => !strategy.enabled).map((strategy) => strategy.code))}
-    />
-    <EnergyPriceCard disabledTypes={disabledTypes} onSaved={() => setStrategiesVersion((version) => version + 1)} />
+    <PricingStrategiesCard />
+    <EnergyPriceCard />
     <PetrolPriceCard />
     <DevicesCard />
     </Flex>

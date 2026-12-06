@@ -7,7 +7,7 @@ from datetime import datetime
 
 import pytest
 
-from crud import TariffPriceLookup, calculate_power_log_costs
+from crud import PriceLookup, calculate_power_log_costs
 from models import PowerLog
 from tariff import DAL, NORMAAL, tariff_at, to_local
 
@@ -58,7 +58,7 @@ class TestWhichTariffApplies:
 
 class TestPriceOfAMoment:
     def test_normaal_and_dal_have_their_own_price(self, db):
-        prices = TariffPriceLookup(db)
+        prices = PriceLookup(db)
 
         assert prices.rate_at(to_local(datetime(2026, 11, 2, 12, 0))) == 0.30
         assert prices.rate_at(to_local(datetime(2026, 11, 7, 12, 0))) == 0.29
@@ -67,13 +67,13 @@ class TestPriceOfAMoment:
         tariffs.clear()
         tariffs.add(0.30, dal=None)
 
-        assert TariffPriceLookup(db).rate_at(to_local(datetime(2026, 11, 7, 12, 0))) == 0.30
+        assert PriceLookup(db).rate_at(to_local(datetime(2026, 11, 7, 12, 0))) == 0.30
 
     def test_the_price_is_the_total_including_energy_tax_and_vat(self, db, tariffs):
         tariffs.clear()
         tariffs.add(0.40, dal=0.35, energy_tax=0.10, vat_percent=21)
 
-        prices = TariffPriceLookup(db)
+        prices = PriceLookup(db)
 
         assert prices.rate_at(to_local(datetime(2026, 11, 2, 12, 0))) == 0.40
         assert prices.rate_at(to_local(datetime(2026, 11, 7, 12, 0))) == 0.35

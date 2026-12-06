@@ -53,6 +53,7 @@ const energyPriceRoute = {
     vat_percent: 21, updated_at: "2026-11-01T08:00:00", max_power_kw: null,
   }),
   "GET /settings/": json({ petrol_price_eur_liter: 2, updated_at: "2026-11-01T08:00:00" }),
+  "GET /pricing-strategies/schedule": json([]),
   "GET /pricing-strategies/": json([]),
   "GET /auth/sessions": json([]),
 };

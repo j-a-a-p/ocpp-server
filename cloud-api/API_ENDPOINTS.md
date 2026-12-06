@@ -20,9 +20,23 @@ Cookie authentication. A login creates one session for that device and leaves th
 - `GET /settings/` returns the general settings: `petrol_price_eur_liter` (2.0 by default) and `updated_at`. Any signed-in account.
 - `PUT /settings/` with `{ "petrol_price_eur_liter": 2.15 }` saves them (must be above 0). Manager only.
 
+## Pricing strategies (manager)
+
+Management decides which pricing strategies can be used (`normaal_dal` and `day_ahead_15min`, both active at the start) and from
+which day each one is in use. The strategy in force on a day (Dutch date) is the switch with the latest start day on or before it.
+
+- `GET /pricing-strategies/` lists the strategies: `code`, `enabled`, `in_use` (in force today), `scheduled_from` (the day a scheduled switch to it starts, or `null`) and `updated_at`.
+- `PUT /pricing-strategies/{code}` with `{ "enabled": false }` switches one off or on. Answers 409 for the strategy in force today and for a strategy that a switch is scheduled to.
+- `GET /pricing-strategies/schedule` lists the switches, the latest start day first: `id`, `strategy`, `start_date`, `status` (`scheduled`, `current` or `past`) and `created`.
+- `POST /pricing-strategies/schedule` with `{ "strategy": "day_ahead_15min", "start_date": "2026-12-14" }` (201) switches to a strategy from that day on. The day is tomorrow or later (400 otherwise). Answers 409 when the strategy is switched off, or when it is already the strategy in force the day before. A switch on a day that already has one replaces it.
+- `DELETE /pricing-strategies/schedule/{id}` (204) cancels a scheduled switch. Answers 409 for a switch that has started, 404 for an unknown one.
+- `GET /energy-price` shows `price_type`, the strategy in force today, read only. `PUT /energy-price` saves the day-ahead settings (target, deadline, margin, energy tax, VAT) and no longer takes a `price_type`.
+
+**Usage costs follow the schedule.** Every cost (charge reports of management and residents) prices each measurement with the strategy of its day (Dutch time, the day starts at 00:00 local time): the normaal or dal tariff, or the market price of the 15 minute period with the margin, energy tax and VAT that applied when the period started. A day-ahead period without a stored market price is priced with the tariff.
+
 ## Charging now
 
-- `GET /charging-now` says whether the signed-in resident is charging (`charging`) and gives the price per kWh of the strategy in force: `price_type` (`normaal_dal` or `day_ahead_15min`), `rate_eur_kwh` (null while the current day-ahead period is not stored) and `tariff` (`normaal` or `dal`, only for the normaal and dal strategy). A session counts as going on while a measurement, or the start, is less than two minutes old. Any signed-in account.
+- `GET /charging-now` says whether the signed-in resident is charging (`charging`) and gives the price per kWh of the strategy in force today: `price_type` (`normaal_dal` or `day_ahead_15min`), `rate_eur_kwh` (null while the current day-ahead period is not stored) and `tariff` (`normaal` or `dal`, only for the normaal and dal strategy). A session counts as going on while a measurement, or the start, is less than two minutes old. Any signed-in account.
 
 ## Available GET Endpoints
 
@@ -73,6 +87,12 @@ household is connected to one.
 - `GET /locations/` lists the locations in display order, each with `id`, `street_name`, `house_number`, `house_number_suffix`,
   `zip_code`, `city`, `description`, `label`, `household_count` (every household that ever lived there) and `current_household_id`.
   The `label` is concise and depends on what is filled in: `Hoofdstraat 12 A`, `Unit A` or `Hoofdstraat 12 A, Unit A`.
+  The app does not track occupancy; it tracks invitations. `invitation` is where the main member stands, of the household that lives
+  there today, else of the one that moves in next: `active` (account activated), `invited` (invitation sent and still valid),
+  `expired` (invitation sent, no longer valid) or `not_invited` (no household lives there or moves in; households that ended do not
+  count). With an invitation the response has `main_member_id`, `main_member_name` and `main_member_email`: invite again with
+  `POST /residents/{main_member_id}/send-invitation`. Invite a first resident with `POST /residents/` (role `resident`, `location_id`
+  and `residency_start_date`).
 - `POST /locations/` (201) and `PUT /locations/{location_id}` take the same fields without the label. A location needs a street name or
   a description; a house number needs a street name, a suffix needs a house number, zip code and city need a street name. Answers 409
   when the location already exists (compared without case).

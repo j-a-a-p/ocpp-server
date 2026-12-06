@@ -4,13 +4,13 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
-from crud import energy_price_at, energy_price_versions, get_active_tariff_prices
+from crud import energy_price_at, energy_price_versions, get_active_tariff_prices, pricing_strategy_schedule, strategy_on
 from day_ahead import quarter_hour_start
 from dependencies import get_authenticated_active_resident, get_db_dependency
 from models import Card, ChargeTransaction, DayAheadPrice, PowerLog, Resident
 from pricing import all_in_price_eur_kwh
 from schemas import ChargingNowResponse
-from tariff import DAL, NORMAAL, tariff_at
+from tariff import DAL, NORMAAL, tariff_at, to_local
 
 router = APIRouter(tags=["charging-now"])
 
@@ -44,12 +44,11 @@ def is_charging(db: Session, resident: Resident, now: datetime | None = None) ->
 
 
 def rate_now(db: Session, now: datetime | None = None) -> tuple[str, float | None, str | None]:
-    """The price per kWh of the strategy in force: the normaal or dal tariff, or the day-ahead price of the
-    current 15 minute period. The rate is None when that period has no stored market price yet."""
+    """The price per kWh of the strategy in force today (Dutch date): the normaal or dal tariff, or the day-ahead price
+    of the current 15 minute period. The rate is None when that period has no stored market price yet."""
     now = now or datetime.utcnow()
     versions = energy_price_versions(db)
-    settings = versions[0]
-    if settings.price_type == DAY_AHEAD:
+    if strategy_on(pricing_strategy_schedule(db), to_local(now).date()) == DAY_AHEAD:
         start = quarter_hour_start(now)
         period = db.query(DayAheadPrice).filter(DayAheadPrice.starts_at == start).first()
         if period is None:

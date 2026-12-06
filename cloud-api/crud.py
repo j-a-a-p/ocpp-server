@@ -3,12 +3,12 @@ from sqlalchemy import and_, or_
 from models import (
     Household, Location, Resident, ResidentStatus, Role, Card, RefusedCard,
     ChargingProfile, ProfileType, ProfileStatus, EnergyPriceVersion, Price, TARIFF_TYPES,
-    PRICING_STRATEGIES, PricingStrategy,
+    PRICING_STRATEGIES, PricingStrategy, PricingStrategySchedule, DayAheadPrice, NORMAAL_DAL, DAY_AHEAD_15MIN,
 )
-from pricing import DEFAULT_VAT_PERCENT
+from pricing import DEFAULT_VAT_PERCENT, all_in_price_eur_kwh
 from schemas import CardBase, ChargingProfileCreate, ChargingProfileUpdate
-from tariff import DAL, NORMAAL, tariff_at, to_local
-from datetime import datetime, date
+from tariff import DAL, NORMAAL, local_today, tariff_at, to_local
+from datetime import datetime, date, timezone
 from typing import List, Optional
 
 
@@ -272,13 +272,59 @@ def energy_price_at(versions: list[EnergyPriceVersion], moment: datetime) -> Ene
     Versions are given newest first, as energy_price_versions returns them. A moment before the first version gets the first."""
     return next((version for version in versions if version.valid_from <= moment), versions[-1])
 
-class TariffPriceLookup:
-    """The normaal and dal price that apply on a (local) day. Of the prices of a type that are not ended on that
-    day, the newest wins.
+FIRST_STRATEGY_START = date(2000, 1, 1)  # the first row of the schedule covers every day before the others
 
-    The price list is read once, so pricing many power logs costs no query per day."""
+def pricing_strategy_schedule(db: Session) -> list[PricingStrategySchedule]:
+    """The switches between pricing strategies, the latest start date first. Created with the normaal and dal tariffs
+    when there are none."""
+    rows = db.query(PricingStrategySchedule).order_by(PricingStrategySchedule.start_date.desc()).all()
+    if not rows:
+        rows = [PricingStrategySchedule(strategy=NORMAAL_DAL, start_date=FIRST_STRATEGY_START)]
+        db.add(rows[0])
+        db.commit()
+        db.refresh(rows[0])
+    return rows
+
+def strategy_on(schedule: list[PricingStrategySchedule], day: date) -> str:
+    """The pricing strategy in force on a (local) day: the latest switch that started on or before it. The schedule is
+    given latest first, as pricing_strategy_schedule returns it. A day before the first switch gets the first."""
+    return next((row.strategy for row in schedule if row.start_date <= day), schedule[-1].strategy)
+
+def strategy_in_use(db: Session, day: Optional[date] = None) -> str:
+    """The pricing strategy in force on a day, today (Dutch time) by default."""
+    return strategy_on(pricing_strategy_schedule(db), day or local_today())
+
+def drop_redundant_switches(db: Session, today: date) -> None:
+    """Removes the scheduled switches (after today) that do not change the strategy of the switch before them. Such a
+    switch is left behind when a scheduled switch before it is replaced or cancelled."""
+    rows = sorted(pricing_strategy_schedule(db), key=lambda row: row.start_date)
+    previous = rows[0]
+    for row in rows[1:]:
+        if row.start_date > today and row.strategy == previous.strategy:
+            db.delete(row)
+        else:
+            previous = row
+    db.commit()
+
+def _quarter_hour_start(moment: datetime) -> datetime:
+    return moment.replace(minute=moment.minute // 15 * 15, second=0, microsecond=0)
+
+class PriceLookup:
+    """The price per kWh that applies at a moment, following the pricing strategy schedule: on a day of the
+    normaal and dal strategy the tariff of that time of day, on a day of the day ahead 15 min strategy the market
+    price of the 15 minute period with the energy price settings of that moment.
+
+    A day-ahead period without a stored market price falls back to the tariff, so energy is never free because a
+    price is missing.
+
+    Of the tariffs of a type that are not ended on a day, the newest wins. Everything is read once, so pricing many
+    power logs costs no query per day or period."""
 
     def __init__(self, db: Session):
+        self._db = db
+        self._schedule = pricing_strategy_schedule(db)
+        self._versions: Optional[list[EnergyPriceVersion]] = None
+        self._market: Optional[dict[datetime, float]] = None
         self._prices = {price_type: [] for price_type in TARIFF_TYPES}
         rows = (
             db.query(Price)
@@ -303,13 +349,39 @@ class TariffPriceLookup:
     def _find(self, day: date, tariff: str) -> Optional[Price]:
         return next((price for price in self._prices[tariff] if price.end_date is None or price.end_date > day), None)
 
-    def rate_at(self, local: datetime) -> float:
-        """The total price per kWh, including energy tax and VAT, at a moment in local time; 0 if no price is known."""
+    def strategy_on(self, day: date) -> str:
+        """The pricing strategy in force on a (local) day."""
+        return strategy_on(self._schedule, day)
+
+    def tariff_rate_at(self, local: datetime) -> float:
+        """The normaal or dal total price per kWh at a moment in local time; 0 if no price is known."""
         price = self.on(local.date(), tariff_at(local))
         return float(price.total_price_eur_kwh) if price else 0.0
 
+    def day_ahead_rate_at(self, local: datetime) -> Optional[float]:
+        """The day-ahead total price per kWh of the 15 minute period of a moment in local time, with the energy price
+        settings of that period. None when the market price of the period is not stored."""
+        if self._market is None:
+            self._market = {row.starts_at: row.price_eur_mwh for row in self._db.query(DayAheadPrice)}
+            self._versions = energy_price_versions(self._db)
+        starts_at = _quarter_hour_start(local.astimezone(timezone.utc).replace(tzinfo=None))
+        market = self._market.get(starts_at)
+        if market is None:
+            return None
+        version = energy_price_at(self._versions, starts_at)
+        return all_in_price_eur_kwh(market, version.markup_eur_kwh, version.energy_tax_eur_kwh, version.vat_percent)
 
-def _priced_steps(power_logs, prices: TariffPriceLookup):
+    def rate_at(self, local: datetime) -> float:
+        """The total price per kWh, including energy tax and VAT, at a moment in local time, by the pricing strategy
+        of that day; 0 if no price is known."""
+        if self.strategy_on(local.date()) == DAY_AHEAD_15MIN:
+            rate = self.day_ahead_rate_at(local)
+            if rate is not None:
+                return rate
+        return self.tariff_rate_at(local)
+
+
+def _priced_steps(power_logs, prices: PriceLookup):
     """(log, kWh rate, cost of the energy since the previous log) for each log, in time order.
 
     A log only needs .created and .energy_kwh, so plain query rows work too."""
@@ -334,17 +406,17 @@ def _priced_steps(power_logs, prices: TariffPriceLookup):
         yield log, kwh_rate, delta_cost
 
 
-def calculate_power_log_costs(db: Session, power_logs: list, prices: Optional[TariffPriceLookup] = None) -> list:
+def calculate_power_log_costs(db: Session, power_logs: list, prices: Optional[PriceLookup] = None) -> list:
     """Sets kwh_rate and delta_power_cost on each power log, from the price active at the time."""
     if not power_logs:
         return power_logs
-    for log, kwh_rate, delta_cost in _priced_steps(power_logs, prices or TariffPriceLookup(db)):
+    for log, kwh_rate, delta_cost in _priced_steps(power_logs, prices or PriceLookup(db)):
         log.kwh_rate = kwh_rate
         log.delta_power_cost = delta_cost
     return power_logs
 
 
-def total_power_log_cost(power_logs, prices: TariffPriceLookup) -> float:
+def total_power_log_cost(power_logs, prices: PriceLookup) -> float:
     """What the energy of a charge costs: the sum of the delta_power_cost of its logs."""
     return sum(delta_cost for _, _, delta_cost in _priced_steps(power_logs, prices))
 

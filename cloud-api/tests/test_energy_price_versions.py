@@ -7,7 +7,6 @@ from models import EnergyPriceVersion
 from routes.day_ahead import quarter_hour_start
 
 SETTINGS = {
-    "price_type": "normaal_dal",
     "energy_target_kwh": 0,
     "deadline_time": "07:00",
     "markup_eur_kwh": 0,

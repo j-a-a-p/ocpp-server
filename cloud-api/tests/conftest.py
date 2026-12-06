@@ -8,7 +8,7 @@ import os
 import re
 import sqlite3
 import subprocess
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -26,7 +26,11 @@ with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0
 import constants
 import dependencies
 import invite
-from models import Card, ChargeTransaction, Household, Location, PowerLog, Price, RefusedCard, Resident, ResidentStatus, parse_roles
+from models import (
+    Card, ChargeTransaction, Household, Location, PowerLog, Price, PricingStrategySchedule, RefusedCard, Resident,
+    ResidentStatus, parse_roles,
+)
+from tariff import local_today
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "db" / "migrations"
 API_KEY = "test-api-key-for-the-machine-endpoints"
@@ -266,6 +270,20 @@ def tariffs(db):
             db.commit()
 
     return Tariffs
+
+
+@pytest.fixture
+def use_strategy(db):
+    """Puts a pricing strategy in force from a day on, by default from yesterday. The migrations start with the
+    normaal and dal strategy from 2000-01-01."""
+
+    def use(strategy: str, start: date | None = None) -> PricingStrategySchedule:
+        row = PricingStrategySchedule(strategy=strategy, start_date=start or local_today() - timedelta(days=1))
+        db.add(row)
+        db.commit()
+        return row
+
+    return use
 
 
 @pytest.fixture

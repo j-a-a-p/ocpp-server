@@ -328,3 +328,101 @@ def test_v26_keeps_one_settings_row_with_a_positive_petrol_price(tmp_path):
         connection.execute("INSERT INTO settings (id) VALUES (2)")
     with pytest.raises(sqlite3.IntegrityError):
         connection.execute("UPDATE settings SET petrol_price_eur_liter = 0")
+
+def test_v28_adds_both_pricing_strategies_enabled_and_refuses_unknown_ones(tmp_path):
+    connection = database_before(tmp_path, 28)
+
+    connection.executescript((MIGRATIONS / "V28__add_pricing_strategies.sql").read_text())
+
+    assert connection.execute("SELECT code, enabled FROM pricing_strategies ORDER BY code").fetchall() == [
+        ("day_ahead_15min", 1),
+        ("normaal_dal", 1),
+    ]
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO pricing_strategies (code) VALUES ('cheapest')")
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("UPDATE pricing_strategies SET enabled = 2 WHERE code = 'normaal_dal'")
+
+
+def schedule_after_v29(connection: sqlite3.Connection) -> list[tuple]:
+    connection.executescript((MIGRATIONS / "V29__add_pricing_strategy_schedule.sql").read_text())
+    return connection.execute("SELECT strategy, start_date FROM pricing_strategy_schedule ORDER BY start_date").fetchall()
+
+
+def add_version(connection: sqlite3.Connection, valid_from: str, price_type: str):
+    connection.execute("INSERT INTO energy_price_versions (valid_from, price_type) VALUES (?, ?)", (valid_from, price_type))
+
+
+def test_v29_starts_the_schedule_with_normaal_and_dal_from_2000(tmp_path):
+    connection = database_before(tmp_path, 29)
+
+    assert schedule_after_v29(connection) == [("normaal_dal", "2000-01-01")]
+
+
+def test_v29_starts_with_day_ahead_when_that_was_the_strategy_from_the_start(tmp_path):
+    connection = database_before(tmp_path, 29)
+    connection.execute("UPDATE energy_price_versions SET price_type = 'day_ahead_15min'")
+
+    assert schedule_after_v29(connection) == [("day_ahead_15min", "2000-01-01")]
+
+
+def test_v29_makes_a_switch_of_every_change_of_the_price_type(tmp_path):
+    connection = database_before(tmp_path, 29)
+    add_version(connection, "2026-11-29 10:30:00", "day_ahead_15min")
+    add_version(connection, "2026-12-03 09:00:00", "day_ahead_15min")  # same strategy: no switch
+    add_version(connection, "2026-12-05 12:00:00", "normaal_dal")
+
+    assert schedule_after_v29(connection) == [
+        ("normaal_dal", "2000-01-01"),
+        ("day_ahead_15min", "2026-11-29"),
+        ("normaal_dal", "2026-12-05"),
+    ]
+
+
+def test_v29_keeps_the_price_type_column_and_changes_no_version(tmp_path):
+    connection = database_before(tmp_path, 29)
+    add_version(connection, "2026-11-29 10:30:00", "day_ahead_15min")
+
+    schedule_after_v29(connection)
+
+    assert connection.execute("SELECT valid_from, price_type FROM energy_price_versions ORDER BY valid_from").fetchall() == [
+        ("2000-01-01 00:00:00", "normaal_dal"),
+        ("2026-11-29 10:30:00", "day_ahead_15min"),
+    ]
+
+
+def test_v29_dates_a_late_evening_version_on_the_dutch_day(tmp_path):
+    connection = database_before(tmp_path, 29)
+    add_version(connection, "2026-11-29 23:30:00", "day_ahead_15min")  # 00:30 on the 30th in the Netherlands
+
+    assert schedule_after_v29(connection)[-1] == ("day_ahead_15min", "2026-11-30")
+
+
+def test_v29_gives_a_day_one_switch_when_the_price_type_changed_twice_that_day(tmp_path):
+    connection = database_before(tmp_path, 29)
+    add_version(connection, "2026-11-29 08:00:00", "day_ahead_15min")
+    add_version(connection, "2026-11-29 09:00:00", "normaal_dal")
+    add_version(connection, "2026-11-29 10:00:00", "day_ahead_15min")
+
+    # One switch per day: the last one of that day wins.
+    assert schedule_after_v29(connection) == [("normaal_dal", "2000-01-01"), ("day_ahead_15min", "2026-11-29")]
+
+
+def test_v29_without_any_version_the_tariffs_apply(tmp_path):
+    connection = database_before(tmp_path, 29)
+    connection.execute("DELETE FROM energy_price_versions")
+
+    assert schedule_after_v29(connection) == [("normaal_dal", "2000-01-01")]
+
+
+def test_the_schedule_has_one_switch_per_day_and_only_known_strategies(tmp_path):
+    connection = database_before(tmp_path, 29)
+    schedule_after_v29(connection)
+
+    connection.execute("INSERT INTO pricing_strategy_schedule (strategy, start_date) VALUES ('day_ahead_15min', '2026-12-10')")
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO pricing_strategy_schedule (strategy, start_date) VALUES ('normaal_dal', '2026-12-10')")
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO pricing_strategy_schedule (strategy, start_date) VALUES ('cheapest', '2026-12-11')")
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO pricing_strategy_schedule (strategy, start_date) VALUES ('normaal_dal', NULL)")

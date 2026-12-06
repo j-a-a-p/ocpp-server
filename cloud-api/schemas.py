@@ -91,6 +91,13 @@ class LocationInfo(BaseModel):
 class LocationResponse(LocationInfo):
     household_count: int  # all households ever connected to the location
     current_household_id: Optional[int] = None  # the household that lives there today, if any
+    # Where the location stands with its main member: "active" (account activated), "invited" (invitation sent and
+    # still valid), "expired" (invitation sent, no longer valid) or "not_invited" (no household to come or running).
+    invitation: Literal["active", "invited", "expired", "not_invited"] = "not_invited"
+    # The main member of the household that lives there today, else of the one that starts next. Only set with an invitation.
+    main_member_id: Optional[int] = None
+    main_member_name: Optional[str] = None
+    main_member_email: Optional[str] = None
 
 class HouseholdMemberResponse(BaseModel):
     id: int
@@ -324,8 +331,8 @@ def _check_deadline_time(value: str) -> str:
     return value
 
 class EnergyPriceUpdate(BaseModel):
-    """The energy price settings. The markup and the energy tax are in EUR/kWh and exclude VAT."""
-    price_type: Literal["normaal_dal", "day_ahead_15min"]
+    """The energy price settings of the day-ahead strategy. The markup and the energy tax are in EUR/kWh and exclude
+    VAT. Which strategy is used is not set here but per day, see the pricing strategy schedule."""
     energy_target_kwh: float = Field(ge=0)
     deadline_time: str  # local time, HH:MM
     markup_eur_kwh: float = Field(ge=0)
@@ -338,6 +345,7 @@ class EnergyPriceUpdate(BaseModel):
         return _check_deadline_time(value)
 
 class EnergyPriceResponse(EnergyPriceUpdate):
+    price_type: Literal["normaal_dal", "day_ahead_15min"]  # the strategy in use today, read only
     updated_at: datetime
     # The maximum power of the charging stations (the lowest one, to be safe for all). Read only: the station reports it.
     max_power_kw: Optional[float] = None
@@ -362,8 +370,19 @@ class PricingStrategyUpdate(BaseModel):
 
 class PricingStrategyResponse(PricingStrategyUpdate):
     code: Literal["normaal_dal", "day_ahead_15min"]
-    in_use: bool  # the strategy that is used for charging now; it cannot be switched off
+    in_use: bool  # the strategy in force today
+    scheduled_from: Optional[date] = None  # the day a scheduled switch to this strategy starts
     updated_at: datetime
+
+class PricingStrategyScheduleCreate(BaseModel):
+    """Switch to a strategy from a day on (local date)."""
+    strategy: Literal["normaal_dal", "day_ahead_15min"]
+    start_date: date
+
+class PricingStrategyScheduleResponse(PricingStrategyScheduleCreate):
+    id: int
+    status: Literal["past", "current", "scheduled"]  # current: in force today; scheduled: starts after today
+    created: datetime
 
 class DayAheadPeriodResponse(BaseModel):
     starts_at: datetime  # UTC, the start of a 15 minute period

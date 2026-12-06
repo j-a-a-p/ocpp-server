@@ -10,7 +10,7 @@ All timestamps are UTC. Foreign keys are enforced (`PRAGMA foreign_keys=ON`).
 > This file is kept up to date by the Cursor rule `.cursor/rules/data-model.mdc`. Update it in the same change as
 > any change to the models or migrations.
 >
-> Last migration covered: **V28**.
+> Last migration covered: **V29**.
 
 ## Entity relationship diagram
 
@@ -133,7 +133,7 @@ erDiagram
     ENERGY_PRICE_VERSIONS {
         integer id PK
         datetime valid_from UK "UTC start of a 15 minute period; the version applies until the next one"
-        text price_type "normaal_dal | day_ahead_15min"
+        text price_type "legacy, not read: see PRICING_STRATEGY_SCHEDULE"
         real energy_target_kwh
         text deadline_time "HH:MM, local time"
         real markup_eur_kwh
@@ -156,14 +156,21 @@ erDiagram
 
     PRICING_STRATEGIES {
         text code PK "normaal_dal | day_ahead_15min"
-        boolean enabled
+        integer enabled "0 or 1; management switches a strategy on or off"
         datetime updated_at
+    }
+
+    PRICING_STRATEGY_SCHEDULE {
+        integer id PK
+        text strategy "normaal_dal | day_ahead_15min"
+        date start_date UK "first local (Dutch) day the strategy is in force"
+        datetime created
     }
 ```
 
 `charge_transactions.station_id`, `refused_cards.station_id` and `station_connections.station_id` all hold the same
 OCPP station id, but there is no `stations` table: stations are not stored, only what they did.
-`refused_cards`, `station_connections`, `prices`, `charging_profiles`, `locations`, `day_ahead_prices`, `energy_price_versions`, `station_max_power`, `settings` and `pricing_strategies` have no foreign keys of their own.
+`refused_cards`, `station_connections`, `prices`, `charging_profiles`, `locations`, `day_ahead_prices`, `energy_price_versions`, `station_max_power`, `settings`, `pricing_strategies` and `pricing_strategy_schedule` have no foreign keys of their own.
 `auth_sessions.resident_id` references `residents` and is deleted with the resident.
 
 ## Tables
@@ -375,10 +382,11 @@ Indexes: the unique constraint on `starts_at`.
 
 ### `energy_price_versions`
 
-The energy price settings, as versions. `price_type` is what is used for charging: the normaal and dal tariffs
-(`normaal_dal`, the `prices` table) or the day-ahead market price per 15 minutes (`day_ahead_15min`). The markup, energy
-tax and VAT are added to the day-ahead market price of `day_ahead_prices` when it is read; the markup and energy tax
-exclude VAT, and VAT is added over both. The energy target and deadline are for the day-ahead plan.
+The settings of the day-ahead strategy, as versions. The markup, energy tax and VAT are added to the day-ahead market
+price of `day_ahead_prices` when it is read; the markup and energy tax exclude VAT, and VAT is added over both. The energy
+target and deadline are for the day-ahead plan. Which strategy is used is not a setting of a version but is decided per
+day, see `pricing_strategy_schedule`. `price_type` is legacy: it is still in the table (V29 left it alone) but nothing
+reads it anymore.
 
 A version applies from `valid_from` (UTC, the start of a 15 minute period) until the next version's `valid_from`. So each
 day-ahead period is priced with the settings that applied when it started, and the history of the settings is kept:
@@ -393,7 +401,7 @@ The current settings are the version with the latest `valid_from`.
 |---|---|---|---|
 | `id` | INTEGER | no | PK, autoincrement |
 | `valid_from` | DATETIME | no | unique; UTC start of the 15 minute period the version applies from |
-| `price_type` | TEXT | no | default `normaal_dal`; `normaal_dal` or `day_ahead_15min` |
+| `price_type` | TEXT | no | legacy, not read; default `normaal_dal`; `normaal_dal` or `day_ahead_15min` (`CHECK`). Replaced by `pricing_strategy_schedule` in V29 |
 | `energy_target_kwh` | REAL | no | default 0; energy that must be ready by the deadline |
 | `deadline_time` | TEXT | no | default `07:00`; `HH:MM`, local time |
 | `markup_eur_kwh` | REAL | no | default 0; supplier margin, excluding VAT |
@@ -427,16 +435,50 @@ when it is missing. Everybody who is signed in can read it (`GET /settings/`), a
 
 ### `pricing_strategies`
 
-Which pricing strategies management allows, one row per strategy, added by V28. `code` is the same value as
-`energy_price_versions.price_type`. A strategy that is off stays stored; it just cannot be chosen, and the energy price
-cannot be switched to it. The strategy in use (the `price_type` of the current energy price version) cannot be switched
-off. Both rows start enabled. A missing row counts as enabled, and the API creates it.
+The pricing strategies that management allows, one row per strategy, added by V28 with both enabled. A manager switches a
+strategy on or off (`GET /pricing-strategies/`, `PUT /pricing-strategies/{code}`). Rules, enforced by the API:
+- The strategy in force today (see `pricing_strategy_schedule`), and a strategy that a switch is scheduled to, cannot be
+  switched off (409).
+- A strategy that is off cannot be scheduled (409).
+- A missing row counts as enabled; the API creates it.
 
 | Column | Type | Null | Notes |
 |---|---|---|---|
-| `code` | TEXT | no | PK; `normaal_dal` or `day_ahead_15min` |
-| `enabled` | INTEGER | no | default 1; 0 or 1 |
-| `updated_at` | DATETIME | no | default now |
+| `code` | TEXT | no | PK; `normaal_dal` or `day_ahead_15min` (`CHECK`) |
+| `enabled` | INTEGER | no | default 1; 0 or 1 (`CHECK`) |
+| `updated_at` | DATETIME | no | default now; the last time the flag changed |
+
+### `pricing_strategy_schedule`
+
+From which day each pricing strategy is in use, added by V29. One row is a switch to a strategy from `start_date` on.
+The strategy in force on a (local, Dutch) day is the row with the latest `start_date` on or before that day; a day before
+the first row gets the first row. A row with a `start_date` after today is a scheduled switch.
+
+The strategy of a day decides how the energy of that day is priced (`PriceLookup` in `crud.py`, used for every cost):
+- `normaal_dal`: the normaal or dal tariff of the time of day (`prices`).
+- `day_ahead_15min`: the market price of the 15 minute period of the measurement (`day_ahead_prices`) with the markup,
+  energy tax and VAT of the `energy_price_versions` row that applied when the period started. A period without a stored
+  market price falls back to the tariff, so energy is never free because a price is missing.
+
+The API (`/pricing-strategies/schedule`, manager only) keeps these rules:
+- A switch starts tomorrow or later, so energy that was charged already is not priced again. A switch that has started
+  cannot be cancelled.
+- The strategy has to be enabled in `pricing_strategies`, and has to differ from the strategy in force the day before.
+- Scheduling a day that already has a switch replaces it; a scheduled switch that no longer changes anything (it equals
+  the one before it) is removed.
+
+V29 filled it from the history of `energy_price_versions.price_type`: one row for every change, the first one from
+2000-01-01, later ones on the date of the version (UTC plus one hour, so late evening versions get the Dutch date). The
+migrated database starts with `normaal_dal` from 2000-01-01 when it never changed.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | INTEGER | no | PK, autoincrement |
+| `strategy` | TEXT | no | `normaal_dal` or `day_ahead_15min` (`CHECK`) |
+| `start_date` | DATE | no | unique; the first local day the strategy is in force |
+| `created` | DATETIME | no | default now |
+
+Indexes: `idx_pricing_strategy_schedule_start_date` (unique, on `start_date`).
 
 ## Deleting data
 
@@ -452,6 +494,6 @@ off. Both rows start enabled. A missing row counts as enabled, and the API creat
 
 - `households`: only `id`, `start_date`, `end_date`.
 - `cards`: without `name` and `onboarding_expires_at`.
-- Not declared: `locations`, `prices`, `charging_profiles`, `day_ahead_prices`, `energy_price_versions`, `auth_sessions`, `settings`, `pricing_strategies`.
+- Not declared: `locations`, `prices`, `charging_profiles`, `day_ahead_prices`, `energy_price_versions`, `auth_sessions`, `settings`, `pricing_strategies`, `pricing_strategy_schedule`.
 - `station_max_power`: declared in full (the station controller writes it).
 - `residents`, `charge_transactions`, `power_logs`, `refused_cards`, `station_connections` match the cloud API models.

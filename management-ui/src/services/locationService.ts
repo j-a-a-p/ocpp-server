@@ -1,12 +1,23 @@
 import { API_BASE_URL } from '../config';
 import type { LocationInfo } from '../utils/location';
 
+/**
+ * Where a location stands with its main member: active (the account is activated), invited (the invitation can
+ * still be used), expired (the invitation can no longer be used) or not invited (nobody lives there or moves in).
+ */
+export type Invitation = 'active' | 'invited' | 'expired' | 'not_invited';
+
 /** A location with how it is used. */
 export interface Location extends LocationInfo {
   /** All households that ever lived there. */
   household_count: number;
   /** The household that lives there today, if any. */
   current_household_id: number | null;
+  invitation: Invitation;
+  /** The main member of the household that lives there, else of the one that moves in next. */
+  main_member_id: number | null;
+  main_member_name: string | null;
+  main_member_email: string | null;
 }
 
 /** What a manager enters: an address, a description, or both. */

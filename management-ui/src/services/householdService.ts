@@ -109,6 +109,15 @@ export const addHouseholdMember = async (id: number, member: NewHouseholdMember)
   if (!response.ok) throw await failure(response, 'Failed to add household member.');
 };
 
+/** Sends the invitation again to someone who has not activated the account. The link of the earlier mail stops working. */
+export const sendInvitation = async (residentId: number): Promise<void> => {
+  const response = await fetch(`${API_BASE_URL}/residents/${residentId}/send-invitation`, {
+    method: 'POST',
+    credentials: 'include',
+  });
+  if (!response.ok) throw await failure(response, 'Failed to send the invitation.');
+};
+
 /** A new household starts with its main member: a resident who is invited by mail. */
 export const createHousehold = async (household: NewHousehold): Promise<void> => {
   const { start_date, ...invitation } = household;

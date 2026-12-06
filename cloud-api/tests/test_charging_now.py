@@ -1,9 +1,10 @@
 """Whether the signed-in resident is charging, and the price of the strategy that is in force."""
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from models import DayAheadPrice
 from pricing import all_in_price_eur_kwh
-from routes.charging_now import CHARGING_WINDOW
+from routes.charging_now import CHARGING_WINDOW, rate_now
+from tariff import local_today
 
 
 def quarter_hour_now() -> datetime:
@@ -50,9 +51,10 @@ def test_someone_elses_session_does_not_count(user, make_resident, make_card, ma
     assert user.get("/charging-now").json()["charging"] is False
 
 
-def test_the_day_ahead_strategy_uses_the_price_of_the_current_period(user, db):
+def test_the_day_ahead_strategy_uses_the_price_of_the_current_period(user, db, use_strategy):
+    use_strategy("day_ahead_15min")
     user.put("/energy-price", json={
-        "price_type": "day_ahead_15min", "energy_target_kwh": 0, "deadline_time": "07:00",
+        "energy_target_kwh": 0, "deadline_time": "07:00",
         "markup_eur_kwh": 0.02, "energy_tax_eur_kwh": 0.10, "vat_percent": 21,
     })
     db.add(DayAheadPrice(starts_at=quarter_hour_now(), price_eur_mwh=150))
@@ -65,9 +67,10 @@ def test_the_day_ahead_strategy_uses_the_price_of_the_current_period(user, db):
     assert body["rate_eur_kwh"] == all_in_price_eur_kwh(150, 0.02, 0.10, 21)
 
 
-def test_the_day_ahead_rate_is_unknown_until_the_current_period_is_stored(user):
+def test_the_day_ahead_rate_is_unknown_until_the_current_period_is_stored(user, use_strategy):
+    use_strategy("day_ahead_15min")
     user.put("/energy-price", json={
-        "price_type": "day_ahead_15min", "energy_target_kwh": 0, "deadline_time": "07:00",
+        "energy_target_kwh": 0, "deadline_time": "07:00",
         "markup_eur_kwh": 0, "energy_tax_eur_kwh": 0, "vat_percent": 21,
     })
 
@@ -75,3 +78,28 @@ def test_the_day_ahead_rate_is_unknown_until_the_current_period_is_stored(user):
 
     assert body["price_type"] == "day_ahead_15min"
     assert body["rate_eur_kwh"] is None
+
+
+def test_a_scheduled_switch_does_not_change_the_rate_until_its_day(user, use_strategy, db):
+    use_strategy("day_ahead_15min", start=local_today() + timedelta(days=1))
+    db.add(DayAheadPrice(starts_at=quarter_hour_now(), price_eur_mwh=150))
+    db.commit()
+
+    body = user.get("/charging-now").json()
+
+    assert body["price_type"] == "normaal_dal"
+    assert body["tariff"] in ("normaal", "dal")
+
+
+def test_the_rate_follows_the_strategy_in_force_on_the_day_of_the_moment(db, use_strategy):
+    use_strategy("day_ahead_15min", start=date(2026, 12, 10))
+    moment = datetime(2026, 12, 10, 12, 0)  # a Thursday, 13:00 Dutch time
+    db.add(DayAheadPrice(starts_at=moment, price_eur_mwh=150))
+    db.commit()
+
+    before = rate_now(db, moment - timedelta(days=1))
+    on_the_day = rate_now(db, moment)
+
+    assert before == ("normaal_dal", 0.30, "normaal")
+    assert on_the_day[0] == "day_ahead_15min"
+    assert on_the_day[1] == all_in_price_eur_kwh(150, 0, 0, 21)

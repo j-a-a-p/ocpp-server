@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { App, Button, Card, Flex, Form, Input, Modal, Popconfirm, Table, Tag, Tooltip, Typography } from "antd";
-import { DeleteOutlined, EditOutlined, EnvironmentOutlined, PlusOutlined } from "@ant-design/icons";
+import { App, Button, Card, DatePicker, Flex, Form, Input, Modal, Popconfirm, Table, Tag, Tooltip, Typography } from "antd";
+import { DeleteOutlined, EditOutlined, EnvironmentOutlined, MailOutlined, PlusOutlined, SendOutlined } from "@ant-design/icons";
+import dayjs, { type Dayjs } from "dayjs";
+import { createHousehold, sendInvitation } from "./services/householdService";
 import {
   createLocation,
   deleteLocation,
   getLocations,
   updateLocation,
+  type Invitation,
   type Location,
   type LocationFields,
 } from "./services/locationService";
@@ -22,6 +25,21 @@ interface LocationValues {
   city?: string;
   description?: string;
 }
+
+interface InviteValues {
+  full_name: string;
+  email: string;
+  start_date: Dayjs;
+}
+
+const DATE_FORMAT = "YYYY-MM-DD";
+
+const invitationTags: Record<Invitation, { color?: string; label: string }> = {
+  active: { color: "success", label: "Active" },
+  invited: { color: "processing", label: "Invited" },
+  expired: { color: "error", label: "Invitation expired" },
+  not_invited: { label: "Not invited" },
+};
 
 const filled = (value: string | undefined) => (value ?? "").trim() !== "";
 
@@ -54,6 +72,12 @@ const Locations: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [removingId, setRemovingId] = useState<number | null>(null);
   const [form] = Form.useForm<LocationValues>();
+
+  // The location that gets its first invitation, and the one whose invitation is being sent again.
+  const [inviting, setInviting] = useState<Location | null>(null);
+  const [sendingInvite, setSendingInvite] = useState(false);
+  const [reinvitingId, setReinvitingId] = useState<number | null>(null);
+  const [inviteForm] = Form.useForm<InviteValues>();
 
   const street = Form.useWatch("street_name", form);
   const houseNumber = Form.useWatch("house_number", form);
@@ -138,6 +162,54 @@ const Locations: React.FC = () => {
     }
   };
 
+  const openInvite = (location: Location) => {
+    inviteForm.resetFields();
+    inviteForm.setFieldsValue({ start_date: dayjs() });
+    setInviting(location);
+  };
+
+  const sendFirstInvitation = async () => {
+    if (!inviting) return;
+    let values: InviteValues;
+    try {
+      values = await inviteForm.validateFields();
+    } catch {
+      return;
+    }
+    setSendingInvite(true);
+    try {
+      await createHousehold({
+        full_name: values.full_name.trim(),
+        email: values.email.trim(),
+        location_id: inviting.id,
+        start_date: values.start_date.format(DATE_FORMAT),
+      });
+      message.success(`Invitation sent to ${values.email.trim()}`);
+      setInviting(null);
+      await load();
+    } catch (error) {
+      console.error("Error inviting a resident:", error);
+      reportError(error, "Failed to send the invitation.");
+    } finally {
+      setSendingInvite(false);
+    }
+  };
+
+  const reinvite = async (location: Location) => {
+    if (location.main_member_id === null) return;
+    setReinvitingId(location.id);
+    try {
+      await sendInvitation(location.main_member_id);
+      message.success(`Invitation sent to ${location.main_member_email}`);
+      await load();
+    } catch (error) {
+      console.error("Error sending the invitation again:", error);
+      reportError(error, "Failed to send the invitation.");
+    } finally {
+      setReinvitingId(null);
+    }
+  };
+
   const hasStreet = filled(street);
   const hasNumber = hasStreet && filled(houseNumber);
   const preview = previewLabel({ street_name: street, house_number: houseNumber, house_number_suffix: suffix, description });
@@ -193,10 +265,23 @@ const Locations: React.FC = () => {
             ),
           },
           {
-            title: "Occupied",
-            key: "occupied",
-            render: (_: unknown, location) =>
-              location.current_household_id !== null ? <Tag color="success">Occupied</Tag> : <Tag>Vacant</Tag>,
+            title: "Residents",
+            key: "invitation",
+            filters: Object.entries(invitationTags).map(([value, { label }]) => ({ text: label, value })),
+            onFilter: (value, location) => location.invitation === value,
+            render: (_: unknown, location) => (
+              <Flex vertical gap={2} align="flex-start">
+                <Tag color={invitationTags[location.invitation].color} style={{ margin: 0 }}>
+                  {invitationTags[location.invitation].label}
+                </Tag>
+                {location.main_member_name && (
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    {location.main_member_name}
+                    {location.main_member_email ? ` · ${location.main_member_email}` : ""}
+                  </Text>
+                )}
+              </Flex>
+            ),
           },
           {
             title: "Households",
@@ -211,6 +296,22 @@ const Locations: React.FC = () => {
             align: "right",
             render: (_: unknown, location) => (
               <Flex gap={4} justify="flex-end">
+                {location.invitation === "not_invited" && (
+                  <Button type="text" icon={<MailOutlined />} aria-label={`Invite a resident to ${location.label}`} onClick={() => openInvite(location)}>
+                    Invite
+                  </Button>
+                )}
+                {location.invitation === "expired" && (
+                  <Button
+                    type="text"
+                    icon={<SendOutlined />}
+                    loading={reinvitingId === location.id}
+                    aria-label={`Send the invitation again for ${location.label}`}
+                    onClick={() => reinvite(location)}
+                  >
+                    Re-invite
+                  </Button>
+                )}
                 <Button type="text" icon={<EditOutlined />} aria-label={`Edit ${location.label}`} onClick={() => openDialog(location)}>
                   Edit
                 </Button>
@@ -238,6 +339,31 @@ const Locations: React.FC = () => {
           },
         ]}
       />
+
+      <Modal
+        title={inviting ? `Invite a resident to ${inviting.label}` : "Invite a resident"}
+        open={inviting !== null}
+        onOk={sendFirstInvitation}
+        okText="Send invitation"
+        confirmLoading={sendingInvite}
+        onCancel={() => setInviting(null)}
+        forceRender
+      >
+        <Typography.Paragraph type="secondary">
+          The main member receives invoices and updates, and gets an email link to activate their account. They can invite the other members of the household.
+        </Typography.Paragraph>
+        <Form form={inviteForm} name="invite-resident" layout="vertical">
+          <Form.Item name="full_name" label="Main member" rules={[{ required: true, whitespace: true, message: "Please enter full name" }]}>
+            <Input />
+          </Form.Item>
+          <Form.Item name="email" label="Email" rules={[{ required: true, type: "email", message: "Please enter a valid email" }]}>
+            <Input />
+          </Form.Item>
+          <Form.Item name="start_date" label="Start date" rules={[{ required: true, message: "Please select a start date" }]}>
+            <DatePicker style={{ width: "100%" }} format={DATE_FORMAT} allowClear={false} />
+          </Form.Item>
+        </Form>
+      </Modal>
 
       <Modal
         title={editing ? `Edit ${editing.label}` : "Add location"}

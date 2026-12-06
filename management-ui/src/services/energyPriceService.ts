@@ -3,7 +3,7 @@ import { API_BASE_URL } from '../config';
 /** The price used for charging: the normaal and dal tariffs, or the day-ahead price per 15 minutes. */
 export type EnergyPriceType = 'normaal_dal' | 'day_ahead_15min';
 
-/** The energy price settings. The markup and the energy tax are in EUR/kWh and exclude VAT. */
+/** The energy price settings. price_type is the strategy in use today, read only. The markup and the energy tax are in EUR/kWh and exclude VAT. */
 export interface EnergyPrice {
   price_type: EnergyPriceType;
   /** Energy that must be ready by the deadline (day ahead 15 min). */
@@ -20,7 +20,8 @@ export interface EnergyPrice {
   max_power_kw: number | null;
 }
 
-export type EnergyPriceUpdate = Omit<EnergyPrice, 'updated_at' | 'max_power_kw'>;
+/** The strategy is not saved here: it is decided per day, see the pricing strategies. */
+export type EnergyPriceUpdate = Omit<EnergyPrice, 'price_type' | 'updated_at' | 'max_power_kw'>;
 
 export const getEnergyPrice = async (): Promise<EnergyPrice> => {
   const response = await fetch(`${API_BASE_URL}/energy-price`, {

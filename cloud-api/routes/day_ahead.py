@@ -1,11 +1,11 @@
 """The energy price settings, the day-ahead market prices per 15 minutes and the charging plan made from them. Manager only."""
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from crud import energy_price_at, energy_price_versions, pricing_strategy_enabled
+from crud import energy_price_at, energy_price_versions, strategy_in_use
 from day_ahead import quarter_hour_start
 from dependencies import get_db_dependency, require_manager
 from models import DayAheadPrice, EnergyPriceVersion, Resident, StationMaxPower
@@ -46,9 +46,9 @@ def next_deadline_utc(now: datetime, deadline_time: str) -> datetime:
     return deadline.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def energy_price_response(version: EnergyPriceVersion, max_power: float | None) -> EnergyPriceResponse:
+def energy_price_response(version: EnergyPriceVersion, price_type: str, max_power: float | None) -> EnergyPriceResponse:
     return EnergyPriceResponse(
-        price_type=version.price_type,
+        price_type=price_type,
         energy_target_kwh=version.energy_target_kwh,
         deadline_time=version.deadline_time,
         markup_eur_kwh=version.markup_eur_kwh,
@@ -103,7 +103,7 @@ def save_energy_price(db: Session, values: dict) -> EnergyPriceVersion:
 @router.get("/energy-price", response_model=EnergyPriceResponse)
 def read_energy_price(db: Session = Depends(get_db_dependency), _: Resident = Depends(require_manager)):
     """The energy price settings in force now, with the maximum power of the stations."""
-    return energy_price_response(energy_price_versions(db)[0], max_power_kw(db))
+    return energy_price_response(energy_price_versions(db)[0], strategy_in_use(db), max_power_kw(db))
 
 
 @router.put("/energy-price", response_model=EnergyPriceResponse)
@@ -116,10 +116,8 @@ def update_energy_price(
     settings they had. The maximum power is not set here: the stations report it.
 
     The stored day-ahead market prices are not changed: the markup, energy tax and VAT are added when a price is read."""
-    if not pricing_strategy_enabled(db, update.price_type):
-        raise HTTPException(status_code=409, detail="This pricing strategy is switched off by management.")
     version = save_energy_price(db, update.model_dump())
-    return energy_price_response(version, max_power_kw(db))
+    return energy_price_response(version, strategy_in_use(db), max_power_kw(db))
 
 
 @router.get("/day-ahead-prices/next-24h", response_model=DayAheadPricesResponse)
@@ -147,7 +145,8 @@ def read_next_24_hours(db: Session = Depends(get_db_dependency), _: Resident = D
     planned_kwh = None
     feasible = None
     planned_by_start = {}
-    if settings.price_type == DAY_AHEAD:
+    price_type = strategy_in_use(db)
+    if price_type == DAY_AHEAD:
         deadline = next_deadline_utc(now, settings.deadline_time)
         max_kw = max_power_kw(db)
         if max_kw is not None:
@@ -173,7 +172,7 @@ def read_next_24_hours(db: Session = Depends(get_db_dependency), _: Resident = D
     ]
 
     return DayAheadPricesResponse(
-        price_type=settings.price_type,
+        price_type=price_type,
         window_start=window_start,
         window_end=window_end,
         deadline=deadline,

@@ -21,13 +21,12 @@ beforeEach(() => {
 });
 
 describe("EnergyPriceCard", () => {
-  it("shows the price type and says when no station has reported its maximum power", async () => {
+  it("shows the pricing strategy in use today and says when no station has reported its maximum power", async () => {
     mockFetch({ "GET /energy-price": json(energyPrice) });
 
     renderWithProviders(<EnergyPriceCard />);
 
-    expect(await screen.findByText("Normaal and dal")).toBeInTheDocument();
-    expect(screen.getByText("Day ahead 15 min")).toBeInTheDocument();
+    expect(await screen.findByText("Pricing strategy in use today: Normaal and dal")).toBeInTheDocument();
     expect(screen.getByText("Maximum charging power: not reported by a station yet")).toBeInTheDocument();
   });
 
@@ -43,30 +42,46 @@ describe("EnergyPriceCard", () => {
     mockFetch({ "GET /energy-price": json(energyPrice) });
 
     renderWithProviders(<EnergyPriceCard />);
-    await screen.findByText("Normaal and dal");
+    await screen.findByText("Pricing strategy in use today: Normaal and dal");
 
-    expect(screen.getByLabelText("Supplier margin")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Supplier margin")).not.toBeInTheDocument();
+    expect(screen.queryByText(/\+ supplier margin/)).not.toBeInTheDocument();
     expect(screen.getByLabelText("Energy tax")).toBeInTheDocument();
     expect(screen.getByLabelText("VAT")).toBeInTheDocument();
     expect(screen.queryByLabelText("Grid fee")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Fixed costs")).not.toBeInTheDocument();
   });
 
-  it("asks for the energy and the deadline only with the day ahead 15 min price type", async () => {
+  it("shows the day ahead strategy when that is the one in use today", async () => {
+    mockFetch({ "GET /energy-price": json({ ...energyPrice, price_type: "day_ahead_15min" }) });
+
+    renderWithProviders(<EnergyPriceCard />);
+
+    expect(await screen.findByText("Pricing strategy in use today: Day ahead 15 min")).toBeInTheDocument();
+    expect(screen.getByLabelText("Supplier margin")).toBeInTheDocument();
+    expect(screen.getByText("+ supplier margin: €0.0000")).toBeInTheDocument();
+  });
+
+  it("does not choose the pricing strategy: that is scheduled per day", async () => {
     mockFetch({ "GET /energy-price": json(energyPrice) });
     renderWithProviders(<EnergyPriceCard />);
-    await screen.findByText("Normaal and dal");
+    await screen.findByText("Pricing strategy in use today: Normaal and dal");
 
-    expect(screen.queryByText("Energy ready by the deadline")).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Price type")).not.toBeInTheDocument();
+  });
 
-    await userEvent.click(screen.getByText("Day ahead 15 min"));
+  it("always asks for the energy and the deadline of the day ahead plan", async () => {
+    mockFetch({ "GET /energy-price": json(energyPrice) });
+    renderWithProviders(<EnergyPriceCard />);
+    await screen.findByText("Pricing strategy in use today: Normaal and dal");
 
-    expect(await screen.findByText("Energy ready by the deadline")).toBeInTheDocument();
+    expect(screen.getByText("Energy ready by the deadline")).toBeInTheDocument();
     expect(screen.getByText("Deadline")).toBeInTheDocument();
   });
 
   it("splits what a kWh really costs into net price, energy tax and VAT, as the user types", async () => {
-    mockFetch({ "GET /energy-price": json(energyPrice) });
+    mockFetch({ "GET /energy-price": json({ ...energyPrice, price_type: "day_ahead_15min" }) });
     renderWithProviders(<EnergyPriceCard />);
 
     // 150 EUR/MWh with nothing on top: 0.15 EUR/kWh net plus 21% VAT.
@@ -101,14 +116,15 @@ describe("EnergyPriceCard", () => {
       "PUT /energy-price": json({ ...energyPrice, markup_eur_kwh: 0.02, energy_tax_eur_kwh: 0.1, updated_at: "2026-11-29T15:00:00" }),
     });
     renderWithProviders(<EnergyPriceCard />);
-    await screen.findByText("Normaal and dal");
+    await screen.findByText("Pricing strategy in use today: Normaal and dal");
+    expect(screen.queryByLabelText("Supplier margin")).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Save energy price" }));
 
     expect(await screen.findByText("Energy price saved")).toBeInTheDocument();
     const put = fetchMock.mock.calls.find(([, init]) => init?.method === "PUT")!;
+    // The pricing strategy is not part of it: it is scheduled per day.
     expect(JSON.parse(String(put[1]?.body))).toEqual({
-      price_type: "normaal_dal",
       energy_target_kwh: 0,
       deadline_time: "07:00",
       markup_eur_kwh: 0.02,
@@ -118,34 +134,13 @@ describe("EnergyPriceCard", () => {
     expect(requests(fetchMock).filter((request) => request.startsWith("PUT"))).toHaveLength(1);
   });
 
-  it("cannot choose a price type that management switched off", async () => {
-    mockFetch({ "GET /energy-price": json(energyPrice) });
-
-    renderWithProviders(<EnergyPriceCard disabledTypes={["day_ahead_15min"]} />);
-    await screen.findByText("Normaal and dal");
-
-    expect(screen.getByRole("radio", { name: "Day ahead 15 min" })).toBeDisabled();
-    expect(screen.getByRole("radio", { name: "Normaal and dal" })).toBeEnabled();
-  });
-
-  it("tells the page when the energy price was saved", async () => {
-    const onSaved = vi.fn();
-    mockFetch({ "GET /energy-price": json(energyPrice), "PUT /energy-price": json(energyPrice) });
-    renderWithProviders(<EnergyPriceCard onSaved={onSaved} />);
-    await screen.findByText("Normaal and dal");
-
-    await userEvent.click(screen.getByRole("button", { name: "Save energy price" }));
-
-    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
-  });
-
   it("shows the reason when the server refuses the energy price", async () => {
     mockFetch({
       "GET /energy-price": json(energyPrice),
       "PUT /energy-price": json({ detail: "deadline_time must be a time of day as HH:MM" }, 422),
     });
     renderWithProviders(<EnergyPriceCard />);
-    await screen.findByText("Normaal and dal");
+    await screen.findByText("Pricing strategy in use today: Normaal and dal");
 
     await userEvent.click(screen.getByRole("button", { name: "Save energy price" }));
 

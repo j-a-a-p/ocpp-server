@@ -15,6 +15,8 @@ export const place = (
   zip_code: street_name ? zip_code : null, city: street_name ? "Utrecht" : null,
   label: previewLabel({ street_name, house_number, house_number_suffix, description }),
   household_count: 0, current_household_id: null as number | null,
+  invitation: "not_invited" as "active" | "invited" | "expired" | "not_invited",
+  main_member_id: null as number | null, main_member_name: null as string | null, main_member_email: null as string | null,
 });
 
 export type TestLocation = ReturnType<typeof place>;

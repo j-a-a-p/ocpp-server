@@ -7,7 +7,6 @@ from models import DayAheadPrice, Price, StationMaxPower
 from tariff import LOCAL_TIMEZONE
 
 SETTINGS = {
-    "price_type": "normaal_dal",
     "energy_target_kwh": 0,
     "deadline_time": "07:00",
     "markup_eur_kwh": 0,
@@ -64,7 +63,6 @@ class TestEnergyPrice:
     def test_the_markup_the_energy_tax_and_the_target_are_saved(self, user):
         update = {
             **SETTINGS,
-            "price_type": "day_ahead_15min",
             "energy_target_kwh": 30,
             "deadline_time": "06:30",
             "markup_eur_kwh": 0.02,
@@ -90,8 +88,6 @@ class TestEnergyPrice:
 
     def test_invalid_values_are_refused(self, user):
         invalid = [
-            {"price_type": "cheapest"},
-            {"price_type": "fixed_tariff"},
             {"deadline_time": "25:00"},
             {"deadline_time": "7 o'clock"},
             {"vat_percent": 150},
@@ -166,13 +162,14 @@ class TestNext24Hours:
         assert body["deadline"] is None
         assert all(period["planned_power_kw"] is None for period in body["periods"])
 
-    def test_the_day_ahead_plan_fills_the_cheapest_periods_before_the_deadline(self, user, db):
+    def test_the_day_ahead_plan_fills_the_cheapest_periods_before_the_deadline(self, user, db, use_strategy):
+        use_strategy("day_ahead_15min")
         # A deadline three hours away: the two cheapest periods are inside it.
         deadline = (datetime.now(LOCAL_TIMEZONE) + timedelta(hours=3)).strftime("%H:%M")
         db.add(StationMaxPower(station_id="CP1", max_power_kw=4.0))
         db.commit()
         seed_prices(db, 100, lambda index: 10.0 if index in (1, 2) else 100.0)
-        user.put("/energy-price", json={**SETTINGS, "price_type": "day_ahead_15min", "energy_target_kwh": 2, "deadline_time": deadline})
+        user.put("/energy-price", json={**SETTINGS, "energy_target_kwh": 2, "deadline_time": deadline})
 
         body = user.get("/day-ahead-prices/next-24h").json()
 
@@ -185,7 +182,8 @@ class TestNext24Hours:
         assert all(period["market_price_eur_mwh"] == 10.0 for period in charging)
         assert all(period["planned_power_kw"] == pytest.approx(4.0) for period in charging)
 
-    def test_the_plan_follows_the_total_price_including_the_taxes(self, user, db):
+    def test_the_plan_follows_the_total_price_including_the_taxes(self, user, db, use_strategy):
+        use_strategy("day_ahead_15min")
         # The energy tax is the same for every period, so the cheapest periods stay the cheapest.
         deadline = (datetime.now(LOCAL_TIMEZONE) + timedelta(hours=3)).strftime("%H:%M")
         db.add(StationMaxPower(station_id="CP1", max_power_kw=4.0))
@@ -193,7 +191,7 @@ class TestNext24Hours:
         user.put("/energy-price", json={**SETTINGS, "energy_tax_eur_kwh": 0.10, "markup_eur_kwh": 0.02})
         seed_prices(db, 100, lambda index: 10.0 if index in (1, 2) else 100.0)
         user.put("/energy-price", json={
-            **SETTINGS, "price_type": "day_ahead_15min", "energy_target_kwh": 2, "deadline_time": deadline,
+            **SETTINGS, "energy_target_kwh": 2, "deadline_time": deadline,
             "energy_tax_eur_kwh": 0.10, "markup_eur_kwh": 0.02,
         })
 
@@ -202,9 +200,10 @@ class TestNext24Hours:
         charging = [period for period in body["periods"] if period["planned_power_kw"]]
         assert [period["market_price_eur_mwh"] for period in charging] == [10.0, 10.0]
 
-    def test_no_plan_is_made_without_a_reported_maximum_power(self, user, db):
+    def test_no_plan_is_made_without_a_reported_maximum_power(self, user, db, use_strategy):
+        use_strategy("day_ahead_15min")
         seed_prices(db, 100, lambda index: 10.0)
-        user.put("/energy-price", json={**SETTINGS, "price_type": "day_ahead_15min", "energy_target_kwh": 2})
+        user.put("/energy-price", json={**SETTINGS, "energy_target_kwh": 2})
 
         body = user.get("/day-ahead-prices/next-24h").json()
 
@@ -212,24 +211,26 @@ class TestNext24Hours:
         assert body["planned_kwh"] is None
         assert all(period["planned_power_kw"] is None for period in body["periods"])
 
-    def test_a_plan_is_not_judged_before_the_prices_reach_the_deadline(self, user, db):
+    def test_a_plan_is_not_judged_before_the_prices_reach_the_deadline(self, user, db, use_strategy):
+        use_strategy("day_ahead_15min")
         deadline = (datetime.now(LOCAL_TIMEZONE) + timedelta(hours=3)).strftime("%H:%M")
         db.add(StationMaxPower(station_id="CP1", max_power_kw=4.0))
         db.commit()
         seed_prices(db, 4, lambda index: 10.0)  # only one hour of prices is stored
-        user.put("/energy-price", json={**SETTINGS, "price_type": "day_ahead_15min", "energy_target_kwh": 2, "deadline_time": deadline})
+        user.put("/energy-price", json={**SETTINGS, "energy_target_kwh": 2, "deadline_time": deadline})
 
         body = user.get("/day-ahead-prices/next-24h").json()
 
         assert body["prices_until"] is not None
         assert body["feasible"] is None
 
-    def test_a_target_the_stations_cannot_reach_is_not_feasible(self, user, db):
+    def test_a_target_the_stations_cannot_reach_is_not_feasible(self, user, db, use_strategy):
+        use_strategy("day_ahead_15min")
         deadline = (datetime.now(LOCAL_TIMEZONE) + timedelta(hours=3)).strftime("%H:%M")
         db.add(StationMaxPower(station_id="CP1", max_power_kw=1.0))
         db.commit()
         seed_prices(db, 100, lambda index: 10.0)
-        user.put("/energy-price", json={**SETTINGS, "price_type": "day_ahead_15min", "energy_target_kwh": 50, "deadline_time": deadline})
+        user.put("/energy-price", json={**SETTINGS, "energy_target_kwh": 50, "deadline_time": deadline})
 
         body = user.get("/day-ahead-prices/next-24h").json()
 

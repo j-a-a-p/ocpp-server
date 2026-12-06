@@ -1,7 +1,7 @@
 """The locations of the management portal: where households live, an address, a description or both."""
-from datetime import timedelta
+from datetime import datetime, timedelta
 
-from models import Location, Resident
+from models import Location, Resident, ResidentStatus
 from tariff import local_today
 
 
@@ -121,6 +121,131 @@ class TestListing:
 
         assert location["household_count"] == 2
         assert location["current_household_id"] == current.household_id
+
+
+class TestInvitation:
+    """Not whether someone lives there, but where the main member stands: active, invited, expired or not invited."""
+
+    def location_of(self, user, home) -> dict:
+        return next(entry for entry in user.get("/locations/").json() if entry["id"] == home.id)
+
+    def test_a_location_without_a_household_is_not_invited(self, user, make_location):
+        home = make_location("Hoofdstraat", "12")
+
+        location = self.location_of(user, home)
+
+        assert location["invitation"] == "not_invited"
+        assert (location["main_member_id"], location["main_member_name"], location["main_member_email"]) == (None, None, None)
+
+    def test_an_active_main_member(self, user, make_resident, make_location):
+        home = make_location("Hoofdstraat", "12")
+        anna = make_resident(email="anna@example.com", full_name="Anna", roles="resident", location=home)
+
+        location = self.location_of(user, home)
+
+        assert location["invitation"] == "active"
+        assert (location["main_member_id"], location["main_member_name"], location["main_member_email"]) == (
+            anna.id, "Anna", "anna@example.com",
+        )
+
+    def test_an_invitation_that_can_still_be_used(self, user, make_resident, make_location):
+        home = make_location("Hoofdstraat", "12")
+        make_resident(
+            email="anna@example.com", roles="resident", location=home, status=ResidentStatus.INVITED,
+            invite_expires_at=datetime.utcnow() + timedelta(hours=1),
+        )
+
+        assert self.location_of(user, home)["invitation"] == "invited"
+
+    def test_an_invitation_that_has_expired(self, user, make_resident, make_location):
+        home = make_location("Hoofdstraat", "12")
+        anna = make_resident(
+            email="anna@example.com", roles="resident", location=home, status=ResidentStatus.INVITED,
+            invite_expires_at=datetime.utcnow() - timedelta(minutes=1),
+        )
+
+        location = self.location_of(user, home)
+
+        assert location["invitation"] == "expired"
+        assert location["main_member_id"] == anna.id  # the one to invite again
+
+    def test_an_invitation_without_an_expiry_cannot_be_used(self, user, make_resident, make_location):
+        home = make_location("Hoofdstraat", "12")
+        make_resident(email="anna@example.com", roles="resident", location=home, status=ResidentStatus.INVITED)
+
+        assert self.location_of(user, home)["invitation"] == "expired"
+
+    def test_a_household_that_moves_in_later_counts_when_nobody_lives_there(self, user, make_resident, make_location):
+        home = make_location("Hoofdstraat", "12")
+        make_resident(
+            email="anna@example.com", roles="resident", location=home, status=ResidentStatus.INVITED,
+            invite_expires_at=datetime.utcnow() + timedelta(days=1), residency_start_date=local_today() + timedelta(days=30),
+        )
+
+        location = self.location_of(user, home)
+
+        assert location["invitation"] == "invited"
+        assert location["current_household_id"] is None
+
+    def test_the_next_household_is_the_one_that_starts_first(self, user, make_resident, make_location):
+        home = make_location("Hoofdstraat", "12")
+        today = local_today()
+        make_resident(
+            email="later@example.com", roles="resident", location=home, status=ResidentStatus.INVITED,
+            invite_expires_at=datetime.utcnow() - timedelta(days=1), residency_start_date=today + timedelta(days=60),
+        )
+        make_resident(
+            email="sooner@example.com", roles="resident", location=home, residency_start_date=today + timedelta(days=10),
+        )
+
+        assert self.location_of(user, home)["main_member_email"] == "sooner@example.com"
+        assert self.location_of(user, home)["invitation"] == "active"
+
+    def test_the_household_that_lives_there_comes_before_one_that_moves_in(self, user, make_resident, make_location):
+        home = make_location("Hoofdstraat", "12")
+        today = local_today()
+        make_resident(
+            email="now@example.com", roles="resident", location=home, status=ResidentStatus.INVITED,
+            invite_expires_at=datetime.utcnow() + timedelta(days=1), residency_start_date=today - timedelta(days=5),
+            residency_end_date=today + timedelta(days=20),
+        )
+        make_resident(email="next@example.com", roles="resident", location=home, residency_start_date=today + timedelta(days=21))
+
+        location = self.location_of(user, home)
+
+        assert location["main_member_email"] == "now@example.com"
+        assert location["invitation"] == "invited"
+
+    def test_a_household_that_has_ended_is_not_invited_again_by_itself(self, user, make_resident, make_location):
+        home = make_location("Hoofdstraat", "12")
+        today = local_today()
+        make_resident(
+            email="old@example.com", roles="resident", location=home,
+            residency_start_date=today - timedelta(days=100), residency_end_date=today - timedelta(days=10),
+        )
+
+        location = self.location_of(user, home)
+
+        assert location["invitation"] == "not_invited"
+        assert location["main_member_id"] is None
+        assert location["household_count"] == 1
+
+    def test_the_main_member_decides_not_the_other_members(self, user, make_resident, make_location):
+        home = make_location("Hoofdstraat", "12")
+        anna = make_resident(email="anna@example.com", roles="resident", location=home)
+        make_resident(
+            email="bob@example.com", roles="resident", household_id=anna.household_id, is_main_member=False,
+            status=ResidentStatus.INVITED, invite_expires_at=datetime.utcnow() - timedelta(days=1),
+        )
+
+        assert self.location_of(user, home)["invitation"] == "active"
+
+    def test_every_response_of_the_locations_has_an_invitation(self, user):
+        response = user.post("/locations/", json=fields(house_number="99"))
+
+        assert response.status_code == 201
+        assert response.json()["invitation"] == "not_invited"
+        assert user.put(f"/locations/{response.json()['id']}", json=fields(house_number="98")).json()["invitation"] == "not_invited"
 
 
 class TestEditing:

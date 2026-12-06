@@ -379,9 +379,10 @@ class EnergyPriceVersion(Base):
     """One version of the energy price settings. It applies from valid_from (UTC, the start of a 15 minute period)
     until the next version, so every day-ahead period is priced with the settings that applied when it started.
 
-    price_type is what is used for charging: the normaal and dal tariffs ('normaal_dal') or the day-ahead market
-    price per 15 minutes ('day_ahead_15min'). The markup, energy tax and VAT are what is added to the day-ahead
-    market price; the markup and the energy tax are per kWh and exclude VAT, vat_percent is applied over both.
+    The markup, energy tax and VAT are what is added to the day-ahead market price; the markup and the energy tax
+    are per kWh and exclude VAT, vat_percent is applied over both.
+
+    price_type is legacy: it is no longer read. The strategy in use is decided per day by PricingStrategySchedule.
     """
     __tablename__ = "energy_price_versions"
 
@@ -396,7 +397,9 @@ class EnergyPriceVersion(Base):
     created = Column(DateTime, nullable=False, server_default=func.now())
 
 
-PRICING_STRATEGIES = ("normaal_dal", "day_ahead_15min")
+NORMAAL_DAL = "normaal_dal"
+DAY_AHEAD_15MIN = "day_ahead_15min"
+PRICING_STRATEGIES = (NORMAAL_DAL, DAY_AHEAD_15MIN)
 
 
 class PricingStrategy(Base):
@@ -407,6 +410,17 @@ class PricingStrategy(Base):
     code = Column(String, primary_key=True)
     enabled = Column(Boolean, nullable=False, default=True, server_default="1")
     updated_at = Column(DateTime, nullable=False, server_default=func.now())
+
+
+class PricingStrategySchedule(Base):
+    """A switch to a pricing strategy from a day on (local, Dutch time). The strategy in force on a day is the row
+    with the latest start_date on or before it. A row with a start_date after today is a scheduled switch."""
+    __tablename__ = "pricing_strategy_schedule"
+
+    id = Column(Integer, primary_key=True, index=True)
+    strategy = Column(String, nullable=False)
+    start_date = Column(Date, nullable=False, unique=True)
+    created = Column(DateTime, nullable=False, server_default=func.now())
 
 
 class Settings(Base):
