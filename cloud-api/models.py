@@ -258,7 +258,10 @@ class Card(Base):
     resident_id = Column(Integer, ForeignKey("residents.id", ondelete="RESTRICT"))
     # A manager can switch a card off: it stays registered but cannot start a charge.
     enabled = Column(Boolean, nullable=False, default=True, server_default="1")
-    
+    # A card that a resident added from the portal is on trial until this moment (UTC): without a charge by then
+    # it is offboarded, see onboarding.py. None for a card that is not on trial.
+    onboarding_expires_at = Column(DateTime, nullable=True)
+
     resident = relationship("Resident", back_populates="cards")
     charge_transactions = relationship("ChargeTransaction", back_populates="card")
 
@@ -391,6 +394,16 @@ class EnergyPriceVersion(Base):
     energy_tax_eur_kwh = Column(Float, nullable=False, default=0, server_default="0")
     vat_percent = Column(Float, nullable=False, default=21, server_default="21")
     created = Column(DateTime, nullable=False, server_default=func.now())
+
+
+class Settings(Base):
+    """The general settings, one row (id 1). petrol_price_eur_liter is what a liter of petrol costs: the resident
+    portal compares what a resident paid for charging with what the same energy would cost in a petrol car."""
+    __tablename__ = "settings"
+
+    id = Column(Integer, primary_key=True)
+    petrol_price_eur_liter = Column(Float, nullable=False, default=2.0, server_default="2.0")
+    updated_at = Column(DateTime, nullable=False, server_default=func.now())
 
 
 class StationMaxPower(Base):

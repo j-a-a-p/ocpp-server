@@ -30,12 +30,20 @@ const stack = (extra: Parameters<typeof mockFetch>[0] = {}) =>
     "GET /charge-transactions/my-transactions": json(charges),
     "GET /cards/my_cards": json({ cards: myCards }),
     "GET /cards/refused": json({ detail: "No refused cards found" }, 404),
-    "GET /charging-costs/active": json({ id: 1, kwh_price: 0.3, kwh_price_dal: 0.29, end_date: null, created: "2026-01-01T00:00:00", current_tariff: "dal", current_kwh_price: 0.29 }),
-    "GET /meter_values.json": new Response("", { status: 404 }),
+    "GET /settings/": json({ petrol_price_eur_liter: 2, updated_at: "2026-12-06T10:00:00" }),
+    "GET /charging-now": json({ charging: false, price_type: "normaal_dal", rate_eur_kwh: 0.3, tariff: "dal" }),
     ...extra,
   });
 
 vi.mock("./contexts/AuthContext", () => ({ useAuth: vi.fn() }));
+
+// The chart needs a canvas, which jsdom does not have. Show the values the page passes to it instead.
+vi.mock("@ant-design/charts", () => ({
+  Column: ({ data }: { data: { month: string; year: string; energy: number }[] }) => (
+    <div data-testid="yearly-chart">{data.filter((point) => point.energy > 0).map((point) => `${point.month} ${point.year}: ${point.energy}`).join(", ")}</div>
+  ),
+  Line: () => <div data-testid="line" />,
+}));
 
 const logout = vi.fn(async () => {});
 
@@ -59,10 +67,109 @@ describe("Home (the resident portal)", () => {
 
     renderWithProviders(<Home />);
 
-    // 4 + 12.5 + 3 kWh and 1.2 + 3.75 + 0.9 euro
-    expect(await screen.findByText("19.5")).toBeInTheDocument();
-    expect(screen.getByText("€5.85")).toBeInTheDocument();
+    expect(await screen.findByText(/You paid €5\.85 for charging/)).toBeInTheDocument();
+    expect(screen.queryByText("Total energy")).not.toBeInTheDocument();
+    expect(screen.queryByText("Total cost")).not.toBeInTheDocument();
     expect(screen.getByText("Resident portal")).toBeInTheDocument();
+  });
+
+  describe("welcome", () => {
+    it("welcomes the resident, says they are not charging and gives the rate and the petrol comparison", async () => {
+      stack();
+
+      renderWithProviders(<Home />);
+
+      const welcome = (await screen.findByText("Welcome Anna")).closest(".ant-card") as HTMLElement;
+      expect(welcome).toHaveTextContent("You are currently not charging.");
+      expect(welcome).toHaveTextContent("The charge rate now is €0.3000 per kWh (dal).");
+      expect(welcome).toHaveTextContent("You paid €5.85 for charging. The same energy in a petrol car would have cost €14.35, so you saved €8.50");
+      const metrics = screen.getByText("CO₂ saved");
+      expect(welcome.compareDocumentPosition(metrics) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("says the resident is charging and names the day-ahead rate", async () => {
+      stack({ "GET /charging-now": json({ charging: true, price_type: "day_ahead_15min", rate_eur_kwh: 0.3267, tariff: null }) });
+
+      renderWithProviders(<Home />);
+
+      const welcome = (await screen.findByText("Welcome Anna")).closest(".ant-card") as HTMLElement;
+      expect(welcome).toHaveTextContent("You are currently charging.");
+      expect(welcome).toHaveTextContent("The charge rate now is €0.3267 per kWh (day ahead).");
+    });
+
+    it("says the rate is not known yet when there is no price", async () => {
+      stack({ "GET /charging-now": json({ charging: false, price_type: "day_ahead_15min", rate_eur_kwh: null, tariff: null }) });
+
+      renderWithProviders(<Home />);
+
+      expect(await screen.findByText(/The charge rate now is not known yet/)).toBeInTheDocument();
+    });
+
+    it("leaves the petrol comparison out of the welcome when the petrol price cannot be loaded", async () => {
+      stack({ "GET /settings/": json({ detail: "nope" }, 500) });
+
+      renderWithProviders(<Home />);
+
+      expect(await screen.findByText("Welcome Anna")).toBeInTheDocument();
+      await screen.findByText("CO₂ saved");
+      expect(screen.queryByText(/petrol car/)).not.toBeInTheDocument();
+    });
+  });
+
+  describe("feel good metrics", () => {
+    it("shows what charging green saved", async () => {
+      stack();
+
+      renderWithProviders(<Home />);
+
+      // 19.5 kWh: 16.6 kg CO2, 0.8 tree-years, 7.2 liters of petrol
+      expect(await screen.findByText("16.6")).toBeInTheDocument();
+      expect(screen.getByText("0.8")).toBeInTheDocument();
+      expect(screen.getByText("7.2")).toBeInTheDocument();
+      const impact = screen.getByText("CO₂ saved");
+      const charging = screen.getByText("Charging sessions", { selector: ".ant-statistic-title" });
+      expect(impact.closest(".ant-row")).toContainElement(charging);
+      expect(charging.closest(".ant-statistic")).toHaveTextContent("3");
+    });
+
+    it("writes the petrol comparison into the welcome at the petrol price from the settings", async () => {
+      stack({ "GET /settings/": json({ petrol_price_eur_liter: 2.5, updated_at: "2026-12-06T10:00:00" }) });
+
+      renderWithProviders(<Home />);
+
+      const welcome = (await screen.findByText("Welcome Anna")).closest(".ant-card") as HTMLElement;
+      // 7.175 liters at 2.50
+      expect(welcome).toHaveTextContent("would have cost €17.94, so you saved €12.09.");
+      expect(welcome).not.toHaveTextContent("per liter");
+      expect(screen.queryByText("Your charging costs vs. petrol")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("energy per month, year to year", () => {
+    it("shows the months next to the same months of other years, as one row", async () => {
+      stack({
+        "GET /charge-transactions/my-transactions": json([
+          ...charges,
+          { id: 4, station_id: "CP1", rfid: "04AABBCC", card_name: "Tesla", created: "2025-11-10T09:00:00", final_energy_kwh: 8, power_logs: [] },
+        ]),
+      });
+
+      renderWithProviders(<Home />);
+
+      const chart = await screen.findByTestId("yearly-chart");
+      expect(chart).toHaveTextContent("Nov 2025: 8, Oct 2026: 3, Nov 2026: 16.5");
+      expect(chart.closest(".ant-col")).toHaveClass("ant-col-24");
+    });
+
+    it("says there is no usage yet without charges", async () => {
+      stack({ "GET /charge-transactions/my-transactions": json([]) });
+
+      renderWithProviders(<Home />);
+
+      const card = (await screen.findByText("Energy per month, year to year")).closest(".ant-card") as HTMLElement;
+      expect(await within(card).findByText("No usage yet")).toBeInTheDocument();
+      expect(screen.queryByTestId("yearly-chart")).not.toBeInTheDocument();
+    });
   });
 
   it("shows the usage per month, newest first", async () => {
@@ -113,36 +220,65 @@ describe("Home (the resident portal)", () => {
     expect(within(card).getByText("04DDEEFF")).toBeInTheDocument();
   });
 
-  it("shows the rate and that the charger status is unknown without data", async () => {
-    stack();
+  describe("adding a card that a charger refused", () => {
+    it("asks on top of the page, as a warning, if it is a new card", async () => {
+      stack({ "GET /cards/refused": json({ refused_cards: [refused] }) });
 
-    renderWithProviders(<Home />);
+      renderWithProviders(<Home />);
 
-    expect(await screen.findByText("Unknown")).toBeInTheDocument();
-    expect(screen.getByText("There is no recent data from the charger.")).toBeInTheDocument();
-  });
-
-  it("adds a refused card to the account and refreshes the lists", async () => {
-    let added = false;
-    const fetchMock = stack({
-      "GET /cards/refused": () => (added ? json({ detail: "none" }, 404) : json({ refused_cards: [refused] })),
-      "POST /cards/add_card/CP1": () => {
-        added = true;
-        return json({ rfid: "DEADBEEF", name: "DEADBEEF", resident_id: 1 });
-      },
+      const question = await screen.findByText("Do you want to add a new card?");
+      expect(question.closest(".ant-alert")).toHaveClass("ant-alert-warning");
+      const first = screen.getAllByRole("alert")[0];
+      expect(first).toContainElement(question);
+      expect(screen.queryByText("Refused cards")).not.toBeInTheDocument();
     });
-    renderWithProviders(<Home />);
 
-    await userEvent.click(await screen.findByRole("button", { name: /add as my card/i }));
-    const confirm = await screen.findByText("Add this card?");
-    await userEvent.click(within(confirm.closest(".ant-popover") as HTMLElement).getByRole("button", { name: /add card/i }));
+    it("asks nothing when no card was refused", async () => {
+      stack();
 
-    expect(await screen.findByText("Card added to your account")).toBeInTheDocument();
-    expect(requests(fetchMock).filter((request) => request.startsWith("POST"))).toEqual([expect.stringMatching(/\/cards\/add_card\/CP1$/)]);
-    await waitFor(() => expect(screen.queryByText("Refused at CP1")).not.toBeInTheDocument());
-    expect(requests(fetchMock).filter((request) => request.includes("/cards/my_cards"))).toHaveLength(2);
+      renderWithProviders(<Home />);
+
+      await screen.findByText("My cards");
+      expect(screen.queryByText("Do you want to add a new card?")).not.toBeInTheDocument();
+    });
+
+    it("adds the card on yes and then says to start charging within 10 minutes, with a countdown", async () => {
+      let added = false;
+      const expires = () => new Date(Date.now() + 10 * 60_000).toISOString();
+      const fetchMock = stack({
+        "GET /cards/refused": () => (added ? json({ detail: "none" }, 404) : json({ refused_cards: [refused] })),
+        "GET /cards/my_cards": () =>
+          json({ cards: added ? [...myCards, { rfid: "DEADBEEF", name: "DEADBEEF", resident_id: 1, onboarding_expires_at: expires() }] : myCards }),
+        "POST /cards/add_card/CP1": () => {
+          added = true;
+          return json({ rfid: "DEADBEEF", name: "DEADBEEF", resident_id: 1, onboarding_expires_at: expires() });
+        },
+      });
+      renderWithProviders(<Home />);
+
+      await userEvent.click(await screen.findByRole("button", { name: /yes, add this card/i }));
+
+      expect(await screen.findByText(/Start charging with your new card within/)).toBeInTheDocument();
+      expect(screen.getByText(/10:00|9:5\d/)).toBeInTheDocument();
+      expect(screen.getByText(/DEADBEEF is added to your account/)).toBeInTheDocument();
+      expect(requests(fetchMock).filter((request) => request.startsWith("POST"))).toEqual([expect.stringMatching(/\/cards\/add_card\/CP1$/)]);
+      await waitFor(() => expect(screen.queryByText("Do you want to add a new card?")).not.toBeInTheDocument());
+      expect(requests(fetchMock).filter((request) => request.includes("/cards/my_cards"))).toHaveLength(2);
+    });
+
+    it("tells the resident when the card cannot be added", async () => {
+      stack({
+        "GET /cards/refused": json({ refused_cards: [refused] }),
+        "POST /cards/add_card/CP1": json({ detail: "This card is already registered" }, 409),
+      });
+      renderWithProviders(<Home />);
+
+      await userEvent.click(await screen.findByRole("button", { name: /yes, add this card/i }));
+
+      expect(await screen.findByText("Failed to add card")).toBeInTheDocument();
+      expect(screen.getByText("Do you want to add a new card?")).toBeInTheDocument();
+    });
   });
-
   describe("household members", () => {
     const members = [{ id: 7, full_name: "Bob Brown", email: "bob@example.com", status: "invited", location_id: 1, location: null }];
 
@@ -228,8 +364,8 @@ describe("Home (the resident portal)", () => {
     expect(await screen.findByText("Your account cannot charge")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "management portal" })).toHaveAttribute("href", "/management-ui/");
     expect(screen.queryByText("My cards")).not.toBeInTheDocument();
-    // Only the station status file, which is not an API call.
-    expect(requests(fetchMock).filter((request) => !request.includes("meter_values.json"))).toEqual([]);
+    expect(screen.queryByText("Station status")).not.toBeInTheDocument();
+    expect(requests(fetchMock)).toEqual([]);
   });
 
   it("logs the resident out with the button in the header", async () => {
@@ -311,9 +447,9 @@ describe("Home (the resident portal)", () => {
       renderWithProviders(<Home />);
 
       expect(await screen.findByText("Your residency ended on 30 June 2026")).toBeInTheDocument();
-      expect(await screen.findByText("19.5")).toBeInTheDocument();
+      expect(await screen.findByText("16.5 kWh")).toBeInTheDocument();
       expect(await screen.findByText("04AABBCC")).toBeInTheDocument();
-      expect(screen.queryByText("Refused at CP1")).not.toBeInTheDocument();
+      expect(screen.queryByText("Do you want to add a new card?")).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /rename card/i })).not.toBeInTheDocument();
       expect(screen.queryByText("Household members")).not.toBeInTheDocument();
       expect(requests(fetchMock).filter((r) => r.includes("/cards/refused") || r.includes("household-members"))).toEqual([]);

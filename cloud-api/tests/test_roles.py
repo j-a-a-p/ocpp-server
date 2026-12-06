@@ -18,6 +18,7 @@ MANAGEMENT_ENDPOINTS = [
     ("GET", "/stations/"),
     ("GET", "/charging-costs/"),
     ("POST", "/charging-costs/"),
+    ("PUT", "/settings/"),
     ("GET", "/charging-profiles/"),
     ("GET", "/charging-profiles/types/available"),
     ("POST", "/charging-profiles/"),
@@ -33,6 +34,8 @@ RESIDENT_ENDPOINTS = [
     ("GET", "/cards/refused"),
     ("GET", "/charge-transactions/my-transactions"),
     ("GET", "/charging-costs/active"),
+    ("GET", "/settings/"),
+    ("GET", "/charging-now"),
 ]
 
 

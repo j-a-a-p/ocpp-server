@@ -163,6 +163,11 @@ class CardResponse(CardBase):
     class Config:
         from_attributes = True
 
+class OwnCardResponse(CardResponse):
+    """A card as its owner sees it. While the card is on trial, onboarding_expires_at (UTC) is the moment a charge
+    must have started by: otherwise the card is offboarded."""
+    onboarding_expires_at: Optional[datetime] = None
+
 class CardUpdate(BaseModel):
     name: str
 
@@ -336,6 +341,20 @@ class EnergyPriceResponse(EnergyPriceUpdate):
     updated_at: datetime
     # The maximum power of the charging stations (the lowest one, to be safe for all). Read only: the station reports it.
     max_power_kw: Optional[float] = None
+
+class ChargingNowResponse(BaseModel):
+    """Whether the signed-in resident is charging right now, and the price per kWh of the active pricing strategy."""
+    charging: bool
+    price_type: Literal["normaal_dal", "day_ahead_15min"]
+    rate_eur_kwh: Optional[float] = None  # None when the day-ahead price of the current period is not stored yet
+    tariff: Optional[Literal["normaal", "dal"]] = None  # set for the normaal and dal strategy: which tariff applies now
+
+class SettingsUpdate(BaseModel):
+    """The general settings."""
+    petrol_price_eur_liter: float = Field(gt=0)
+
+class SettingsResponse(SettingsUpdate):
+    updated_at: datetime
 
 class DayAheadPeriodResponse(BaseModel):
     starts_at: datetime  # UTC, the start of a 15 minute period

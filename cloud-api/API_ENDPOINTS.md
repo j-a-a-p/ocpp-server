@@ -15,6 +15,15 @@ Cookie authentication. A login creates one session for that device and leaves th
 - `GET /auth/sessions` lists this account's devices: `id`, `device_name`, `created`, `last_used_at`, `is_current`. Most recently used first.
 - `DELETE /auth/sessions/{id}` signs that device out (404 when it is not this account's). Signing out the current device also removes the cookie.
 
+## Settings
+
+- `GET /settings/` returns the general settings: `petrol_price_eur_liter` (2.0 by default) and `updated_at`. Any signed-in account.
+- `PUT /settings/` with `{ "petrol_price_eur_liter": 2.15 }` saves them (must be above 0). Manager only.
+
+## Charging now
+
+- `GET /charging-now` says whether the signed-in resident is charging (`charging`) and gives the price per kWh of the strategy in force: `price_type` (`normaal_dal` or `day_ahead_15min`), `rate_eur_kwh` (null while the current day-ahead period is not stored) and `tariff` (`normaal` or `dal`, only for the normaal and dal strategy). A session counts as going on while a measurement, or the start, is less than two minutes old. Any signed-in account.
+
 ## Available GET Endpoints
 
 ### Residents Endpoints

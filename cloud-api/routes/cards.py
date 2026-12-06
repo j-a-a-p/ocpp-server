@@ -1,9 +1,10 @@
 from datetime import datetime, timedelta
 from fastapi import APIRouter, HTTPException, Security, Depends
 from sqlalchemy.orm import Session
-from schemas import CardResponse, CardBase, CardUpdate, CardEnabledUpdate
+from schemas import CardResponse, CardBase, CardUpdate, CardEnabledUpdate, OwnCardResponse
 from models import Card, RefusedCard, Resident, ResidentStatus, Role
 from crud import get_cards, create_card, log_refused_card, update_card_name
+from onboarding import ONBOARDING_WINDOW, offboard_expired_cards, utc_now
 from dependencies import get_db_dependency, get_authenticated_active_resident, require_manager, require_resident
 from security import verify_api_key
 from tariff import local_today
@@ -37,6 +38,7 @@ def authenticate_card(
     _: str = Security(verify_api_key),
 ):
     """Authenticate a card for station access. Requires API key authentication."""
+    offboard_expired_cards(db)  # a card on trial whose time is up is gone, so it is refused (and can be added again)
     card = db.query(Card).filter(Card.rfid == rfid).first()
     
     if not card:
@@ -51,9 +53,11 @@ def authenticate_card(
 
     return {"resident_id": card.resident_id}
 
-@router.post("/add_card/{station_id}", response_model=CardResponse)
+@router.post("/add_card/{station_id}", response_model=OwnCardResponse)
 def add_card(station_id: str, db: Session = Depends(get_db_dependency), resident: Resident = Depends(require_resident)):
-    """ Finds the latest RefusedCard within 5 minutes and registers a new card for the given resident_id. """
+    """ Finds the latest RefusedCard within 5 minutes and registers a new card for the given resident_id.
+
+    The card is on trial: the resident has 10 minutes to start a charge with it, otherwise it is offboarded. """
     state = resident.residency_state_on(local_today())
     if state == "upcoming":
         raise HTTPException(status_code=403, detail="Your residency has not started yet")
@@ -72,7 +76,12 @@ def add_card(station_id: str, db: Session = Depends(get_db_dependency), resident
         # Refused because it is switched off, or its owner cannot charge: it is registered already.
         raise HTTPException(status_code=409, detail="This card is already registered")
 
-    new_card = Card(rfid=latest_refused_card_by_station.rfid, name=latest_refused_card_by_station.rfid, resident_id=resident.id)
+    new_card = Card(
+        rfid=latest_refused_card_by_station.rfid,
+        name=latest_refused_card_by_station.rfid,
+        resident_id=resident.id,
+        onboarding_expires_at=utc_now() + ONBOARDING_WINDOW,
+    )
     db.add(new_card)
     
     # Delete the refused card after successfully adding it to the cards table
@@ -85,14 +94,15 @@ def add_card(station_id: str, db: Session = Depends(get_db_dependency), resident
 
 @router.get("/my_cards")
 def get_my_cards(db: Session = Depends(get_db_dependency), _: Resident = Depends(get_authenticated_active_resident)):
-    """ Returns all cards for the authenticated resident. """
+    """ Returns all cards for the authenticated resident. A card on trial has onboarding_expires_at set. """
+    offboard_expired_cards(db)
     cards = (
         db.query(Card)
         .filter(Card.resident_id == _.id)
         .all()
     )
     
-    return {"cards": cards}
+    return {"cards": [OwnCardResponse.model_validate(card) for card in cards]}
 
 @router.get("/refused")
 def list_refused_cards(

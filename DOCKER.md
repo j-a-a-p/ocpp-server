@@ -114,8 +114,10 @@ StartTransaction, MeterValues every few seconds and StopTransaction.
   short on a time axis.
 - **By hand.** http://localhost:8190 shows the stations. Click a button to tap a card, tap an unknown card,
   or stop a session.
-- **Live data.** While a station charges, the *Charger Status* in the management portal and
-  the *Station Status* in the resident portal show it.
+- **Live data.** While a station charges, the *Charger Status* in the management portal shows it.
+- **Adding a card.** When a station refuses an unknown card, the resident portal shows a warning on top ("Do you want
+  to add a new card?"). Click *Yes, add this card*, then tap the same card again at a station (the simulator page has a
+  *Tap unknown card* button) within 10 minutes. A card that is not used for a charge in time is offboarded again.
 
 Settings for the chargers (environment variables, in the shell or a `.env` file):
 

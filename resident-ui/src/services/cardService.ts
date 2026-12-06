@@ -6,6 +6,11 @@ export interface Card {
   resident_id: number;
   /** A manager can switch a card off: it cannot start a charge until it is switched on again. */
   enabled?: boolean;
+  /**
+   * Set while the card is on trial (UTC): a card that the resident added from the portal must be used for a charge
+   * before this moment, otherwise it is offboarded. Not set for a card that is not on trial.
+   */
+  onboarding_expires_at?: string | null;
 }
 
 export interface CardUpdate {
