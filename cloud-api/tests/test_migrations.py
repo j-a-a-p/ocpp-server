@@ -310,3 +310,21 @@ def test_v24_keeps_one_version_per_start_and_only_known_price_types(tmp_path):
         connection.execute("INSERT INTO energy_price_versions (valid_from) VALUES ('2026-11-29 10:30:00')")
     with pytest.raises(sqlite3.IntegrityError):
         connection.execute("INSERT INTO energy_price_versions (valid_from, price_type) VALUES ('2026-11-29 10:45:00', 'fixed')")
+
+
+def test_v26_adds_the_settings_with_a_petrol_price_of_two_euro_per_liter(tmp_path):
+    connection = database_before(tmp_path, 26)
+
+    connection.executescript((MIGRATIONS / "V26__add_settings.sql").read_text())
+
+    assert connection.execute("SELECT id, petrol_price_eur_liter FROM settings").fetchall() == [(1, 2.0)]
+
+
+def test_v26_keeps_one_settings_row_with_a_positive_petrol_price(tmp_path):
+    connection = database_before(tmp_path, 26)
+    connection.executescript((MIGRATIONS / "V26__add_settings.sql").read_text())
+
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO settings (id) VALUES (2)")
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("UPDATE settings SET petrol_price_eur_liter = 0")

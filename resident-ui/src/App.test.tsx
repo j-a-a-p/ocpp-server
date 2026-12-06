@@ -27,11 +27,8 @@ const stack = (validate: Response) =>
     "GET /charge-transactions/my-transactions": json([]),
     "GET /cards/my_cards": json({ cards: [] }),
     "GET /cards/refused": json({ detail: "No refused cards found" }, 404),
-    "GET /charging-costs/active": json({
-      id: 1, kwh_price: 0.3, kwh_price_dal: 0.29, end_date: null, created: "2026-01-01T00:00:00",
-      current_tariff: "dal", current_kwh_price: 0.29,
-    }),
-    "GET /meter_values.json": new Response("", { status: 404 }),
+    "GET /settings/": json({ petrol_price_eur_liter: 2, updated_at: "2026-12-06T10:00:00" }),
+    "GET /charging-now": json({ charging: false, price_type: "normaal_dal", rate_eur_kwh: 0.29, tariff: "dal" }),
   });
 
 const open = (path: string) => {

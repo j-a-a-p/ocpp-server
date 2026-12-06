@@ -72,6 +72,17 @@ body {
   box-sizing: border-box;
 }
 
+/* The tile is its own container, so the icon goes away when the tile itself gets narrow, whatever the screen width. */
+.stat-tile {
+  container-type: inline-size;
+}
+
+@container (max-width: 240px) {
+  .stat-tile .status-icon {
+    display: none;
+  }
+}
+
 .status-icon {
   display: inline-flex;
   align-items: center;

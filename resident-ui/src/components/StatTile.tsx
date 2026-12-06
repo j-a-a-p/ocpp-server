@@ -20,7 +20,7 @@ const StatTile: React.FC<StatTileProps> = ({ title, value, icon, precision, pref
   const display = formatter ?? ((v: number | string) => formatNumber(v, precision ?? 0));
 
   return (
-    <Card size="small" style={{ height: "100%" }} styles={{ body: { padding: 16 } }}>
+    <Card className="stat-tile" size="small" style={{ height: "100%" }} styles={{ body: { padding: 16 } }}>
       <Flex align="center" gap={14}>
         <span
           className="status-icon"

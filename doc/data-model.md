@@ -10,7 +10,7 @@ All timestamps are UTC. Foreign keys are enforced (`PRAGMA foreign_keys=ON`).
 > This file is kept up to date by the Cursor rule `.cursor/rules/data-model.mdc`. Update it in the same change as
 > any change to the models or migrations.
 >
-> Last migration covered: **V25**.
+> Last migration covered: **V27**.
 
 ## Entity relationship diagram
 
@@ -69,6 +69,7 @@ erDiagram
         text name
         integer resident_id FK
         boolean enabled
+        datetime onboarding_expires_at "trial of a card added from the portal"
     }
 
     CHARGE_TRANSACTIONS {
@@ -146,11 +147,17 @@ erDiagram
         real max_power_kw
         datetime reported_at
     }
+
+    SETTINGS {
+        integer id PK "always 1"
+        real petrol_price_eur_liter
+        datetime updated_at
+    }
 ```
 
 `charge_transactions.station_id`, `refused_cards.station_id` and `station_connections.station_id` all hold the same
 OCPP station id, but there is no `stations` table: stations are not stored, only what they did.
-`refused_cards`, `station_connections`, `prices`, `charging_profiles`, `locations`, `day_ahead_prices`, `energy_price_versions` and `station_max_power` have no foreign keys of their own.
+`refused_cards`, `station_connections`, `prices`, `charging_profiles`, `locations`, `day_ahead_prices`, `energy_price_versions`, `station_max_power` and `settings` have no foreign keys of their own.
 `auth_sessions.resident_id` references `residents` and is deleted with the resident.
 
 ## Tables
@@ -243,6 +250,12 @@ An RFID card of a resident.
 | `name` | TEXT | no | display name |
 | `resident_id` | INTEGER | yes | FK to `residents.id`, `ON DELETE RESTRICT` |
 | `enabled` | INTEGER (bool) | no | default 1; a manager can switch a card off, it then cannot start a charge |
+| `onboarding_expires_at` | DATETIME | yes | UTC; added by V27. A card that a resident adds from the portal (`POST /cards/add_card/{station_id}`) is on trial for 10 minutes: this is the moment the trial ends. NULL for a card that is not on trial |
+
+A card on trial must be used for a charge before `onboarding_expires_at`. The cloud API ends the trial in
+`offboard_expired_cards` (`cloud-api/onboarding.py`), which runs every 15 seconds and whenever a station authenticates a card
+or a resident lists their cards: a card with a charge gets `onboarding_expires_at` NULL and stays, a card whose time is up
+without a charge is deleted. The resident can then add it again when a station refuses it.
 
 Indexes: `idx_cards_resident_id (resident_id)`.
 
@@ -395,6 +408,17 @@ day-ahead optimizer uses it as the upper limit per period.
 | `max_power_kw` | REAL | no | |
 | `reported_at` | DATETIME | no | default now |
 
+### `settings`
+
+The general settings, one row with `id` 1 (`CHECK (id = 1)`), added by V26. The API creates the row with the defaults
+when it is missing. Everybody who is signed in can read it (`GET /settings/`), a manager changes it (`PUT /settings/`).
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | INTEGER | no | PK; always 1 |
+| `petrol_price_eur_liter` | REAL | no | default 2.0, above 0; the price of a liter of petrol. The resident portal uses it to show what the charged energy would have cost in a petrol car |
+| `updated_at` | DATETIME | no | default now |
+
 ## Deleting data
 
 - A card cannot be deleted while a charge refers to it, and a resident cannot be deleted while a card refers to
@@ -408,7 +432,7 @@ day-ahead optimizer uses it as the upper limit per period.
 `station-controller/models.py` declares the same tables, but only the columns the station controller uses:
 
 - `households`: only `id`, `start_date`, `end_date`.
-- `cards`: without `name`.
-- Not declared: `locations`, `prices`, `charging_profiles`, `day_ahead_prices`, `energy_price_versions`, `auth_sessions`.
+- `cards`: without `name` and `onboarding_expires_at`.
+- Not declared: `locations`, `prices`, `charging_profiles`, `day_ahead_prices`, `energy_price_versions`, `auth_sessions`, `settings`.
 - `station_max_power`: declared in full (the station controller writes it).
 - `residents`, `charge_transactions`, `power_logs`, `refused_cards`, `station_connections` match the cloud API models.

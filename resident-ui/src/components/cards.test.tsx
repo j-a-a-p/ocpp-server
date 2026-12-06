@@ -1,9 +1,10 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { renderWithProviders } from "../test/render";
 import MyCardsCard from "./MyCardsCard";
-import RefusedCardsCard from "./RefusedCardsCard";
+import NewCardAlert from "./NewCardAlert";
+import CardTrialAlert from "./CardTrialAlert";
 
 // Ant Design confirms an edit on the keyCode of Enter, which userEvent.type("{Enter}") does not set.
 const pressEnter = (element: HTMLElement) => {
@@ -64,32 +65,76 @@ describe("MyCardsCard", () => {
   });
 });
 
-describe("RefusedCardsCard", () => {
-  const refused = [{ id: 5, rfid: "DEADBEEF", station_id: "CP1", created: "2026-11-22T08:00:00" }];
+describe("NewCardAlert", () => {
+  const refused = [
+    { id: 6, rfid: "CAFEBABE", station_id: "CP2", created: "2026-11-22T08:05:00" },
+    { id: 5, rfid: "DEADBEEF", station_id: "CP1", created: "2026-11-22T08:00:00" },
+  ];
 
-  it("explains when no card was refused", () => {
-    renderWithProviders(<RefusedCardsCard refusedCards={[]} onAdd={vi.fn()} />);
+  it("shows nothing when no card was refused", () => {
+    const { container } = renderWithProviders(<NewCardAlert refusedCards={[]} onAdd={vi.fn()} />);
 
-    expect(screen.getByText(/No refused cards/)).toBeInTheDocument();
+    expect(container.querySelector(".ant-alert")).toBeNull();
   });
 
-  it("shows where a card was refused", () => {
-    renderWithProviders(<RefusedCardsCard refusedCards={refused} onAdd={vi.fn()} />);
+  it("asks as a warning if the newest refused card is a new card", () => {
+    renderWithProviders(<NewCardAlert refusedCards={refused} onAdd={vi.fn()} />);
 
-    expect(screen.getByText("Refused at CP1")).toBeInTheDocument();
-    expect(screen.getByText("DEADBEEF")).toBeInTheDocument();
+    expect(screen.getByText("Do you want to add a new card?")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveClass("ant-alert-warning");
+    expect(screen.getByText(/refused at CP2/)).toBeInTheDocument();
+    expect(screen.getByText("Card number CAFEBABE")).toBeInTheDocument();
   });
 
-  it("asks for confirmation before adding the card", async () => {
+  it("adds the card at once on yes, without another question", async () => {
     const onAdd = vi.fn();
-    renderWithProviders(<RefusedCardsCard refusedCards={refused} onAdd={onAdd} />);
+    renderWithProviders(<NewCardAlert refusedCards={refused} onAdd={onAdd} />);
 
-    await userEvent.click(screen.getByRole("button", { name: /add as my card/i }));
+    await userEvent.click(screen.getByRole("button", { name: /yes, add this card/i }));
 
-    expect(onAdd).not.toHaveBeenCalled();
-    const confirm = await screen.findByText("Add this card?");
-    await userEvent.click(within(confirm.closest(".ant-popover") as HTMLElement).getByRole("button", { name: /add card/i }));
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith("CP2");
+  });
 
-    expect(onAdd).toHaveBeenCalledExactlyOnceWith("CP1");
+  it("goes away on not now and shows the next refused card", async () => {
+    renderWithProviders(<NewCardAlert refusedCards={refused} onAdd={vi.fn()} />);
+
+    await userEvent.click(screen.getByRole("button", { name: /not now/i }));
+
+    expect(await screen.findByText("Card number DEADBEEF")).toBeInTheDocument();
+    expect(screen.queryByText("Card number CAFEBABE")).not.toBeInTheDocument();
+  });
+});
+
+describe("CardTrialAlert", () => {
+  const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+
+  it("tells the resident to start charging within the time that is left", () => {
+    renderWithProviders(
+      <CardTrialAlert cards={[{ rfid: "04AABBCC", name: "Tesla", resident_id: 1, onboarding_expires_at: inMinutes(9.5) }]} onExpired={vi.fn()} />
+    );
+
+    expect(screen.getByText("9:30")).toBeInTheDocument();
+    expect(screen.getByText(/Start charging with your new card within/)).toBeInTheDocument();
+    expect(screen.getByText(/Tesla is added to your account/)).toBeInTheDocument();
+    expect(screen.getByText(/within 10 minutes, the card is offboarded/)).toBeInTheDocument();
+    expect(screen.getByRole("alert").querySelector(".anticon-field-time")).toBeInTheDocument();
+  });
+
+  it("shows nothing for cards that are not on trial", () => {
+    const { container } = renderWithProviders(
+      <CardTrialAlert cards={[{ rfid: "04AABBCC", name: "Tesla", resident_id: 1, onboarding_expires_at: null }, { rfid: "04DDEEFF", name: "Zoe", resident_id: 1 }]} onExpired={vi.fn()} />
+    );
+
+    expect(container.querySelector(".ant-alert")).toBeNull();
+  });
+
+  it("asks to load the cards again when the time is up", async () => {
+    const onExpired = vi.fn();
+    renderWithProviders(
+      <CardTrialAlert cards={[{ rfid: "04AABBCC", name: "Tesla", resident_id: 1, onboarding_expires_at: inMinutes(-1) }]} onExpired={onExpired} />
+    );
+
+    await waitFor(() => expect(onExpired).toHaveBeenCalled());
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

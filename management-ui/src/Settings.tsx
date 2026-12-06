@@ -4,6 +4,7 @@ import { EuroOutlined, PlusOutlined } from "@ant-design/icons";
 import { chargingCostService, Price, ChargingCostCreate } from "./services/chargingCostService";
 import DevicesCard from "./components/DevicesCard";
 import EnergyPriceCard from "./components/EnergyPriceCard";
+import PetrolPriceCard from "./components/PetrolPriceCard";
 import PriceComparisonCard from "./components/PriceComparisonCard";
 import dayjs from "dayjs";
 import { parseUtc } from "./utils/dates";
@@ -230,6 +231,7 @@ const Settings: React.FC = () => {
     </Card>
     <PriceComparisonCard />
     <EnergyPriceCard />
+    <PetrolPriceCard />
     <DevicesCard />
     </Flex>
   );

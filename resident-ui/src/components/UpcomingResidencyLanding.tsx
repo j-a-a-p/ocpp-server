@@ -30,7 +30,7 @@ const UpcomingResidencyLanding: React.FC<UpcomingResidencyLandingProps> = ({
       icon: <ThunderboltOutlined />,
       title: "2. Charge with clear rates",
       description:
-        "Every session is tracked automatically with energy and cost. Off-peak (Dal) rates apply every night (21:00–07:00) and all weekend, and you can follow live charger status and monthly totals here.",
+        "Every session is tracked automatically with energy and cost. Off-peak (Dal) rates apply every night (21:00–07:00) and all weekend, and you can follow your monthly totals here.",
     },
     {
       icon: <TeamOutlined />,

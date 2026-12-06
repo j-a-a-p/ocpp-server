@@ -52,6 +52,7 @@ const energyPriceRoute = {
     price_type: "normaal_dal", energy_target_kwh: 0, deadline_time: "07:00", markup_eur_kwh: 0, energy_tax_eur_kwh: 0,
     vat_percent: 21, updated_at: "2026-11-01T08:00:00", max_power_kw: null,
   }),
+  "GET /settings/": json({ petrol_price_eur_liter: 2, updated_at: "2026-11-01T08:00:00" }),
   "GET /auth/sessions": json([]),
 };
 

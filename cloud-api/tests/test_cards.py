@@ -1,8 +1,9 @@
 """Cards: registering, renaming, and the refused-card flow behind "add as my card"."""
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import constants
 from models import Card, RefusedCard, ResidentStatus
+from onboarding import offboard_expired_cards
 from tariff import local_today
 
 
@@ -125,7 +126,11 @@ class TestRefusedCards:
         response = user.post("/cards/add_card/CP1")
 
         assert response.status_code == 200
-        assert response.json() == {"rfid": "AAAA0002", "name": "AAAA0002", "resident_id": me.id, "enabled": True}
+        body = response.json()
+        assert {key: body[key] for key in ("rfid", "name", "resident_id", "enabled")} == {
+            "rfid": "AAAA0002", "name": "AAAA0002", "resident_id": me.id, "enabled": True,
+        }
+        assert body["onboarding_expires_at"] is not None
         db.expire_all()
         assert db.get(Card, "AAAA0002").resident_id == me.id
         assert db.get(RefusedCard, refused_id) is None
@@ -135,6 +140,79 @@ class TestRefusedCards:
         make_refused_card("AAAA0001", station_id="CP2")
 
         assert user.post("/cards/add_card/CP1").status_code == 404
+
+
+class TestOnboardingTrial:
+    """A card that a resident adds from the portal must be used for a charge within 10 minutes, or it is offboarded."""
+
+    def add_card(self, user, make_refused_card, rfid="AAAA0001"):
+        make_refused_card(rfid, station_id="CP1")
+        return user.post("/cards/add_card/CP1")
+
+    def test_an_added_card_has_ten_minutes_to_start_charging(self, user, make_refused_card):
+        before = datetime.utcnow()
+
+        response = self.add_card(user, make_refused_card)
+
+        expires = datetime.fromisoformat(response.json()["onboarding_expires_at"])
+        assert timedelta(minutes=9, seconds=55) <= expires - before <= timedelta(minutes=10, seconds=5)
+        assert user.get("/cards/my_cards").json()["cards"][0]["onboarding_expires_at"] == response.json()["onboarding_expires_at"]
+
+    def test_a_card_registered_by_management_is_not_on_trial(self, user, me, make_card):
+        make_card(me, "04AABBCC")
+
+        assert user.get("/cards/my_cards").json()["cards"][0]["onboarding_expires_at"] is None
+
+    def test_a_card_that_is_not_used_in_time_is_offboarded(self, user, make_refused_card, db):
+        self.add_card(user, make_refused_card)
+        db.get(Card, "AAAA0001").onboarding_expires_at = datetime.utcnow() - timedelta(seconds=1)
+        db.commit()
+
+        assert user.get("/cards/my_cards").json() == {"cards": []}
+        db.expire_all()
+        assert db.get(Card, "AAAA0001") is None
+
+    def test_a_card_that_is_offboarded_can_be_added_again_when_it_is_refused_again(self, user, client, api_key_headers, make_refused_card, db):
+        self.add_card(user, make_refused_card)
+        db.get(Card, "AAAA0001").onboarding_expires_at = datetime.utcnow() - timedelta(seconds=1)
+        db.commit()
+
+        tap = client.get("/cards/authenticate/AAAA0001", params={"station_id": "CP1"}, headers=api_key_headers)
+
+        assert tap.status_code == 404
+        assert db.query(RefusedCard).filter_by(rfid="AAAA0001").count() == 1
+        assert user.post("/cards/add_card/CP1").status_code == 200
+
+    def test_the_card_works_at_the_station_within_the_ten_minutes(self, user, client, api_key_headers, me, make_refused_card):
+        self.add_card(user, make_refused_card)
+
+        response = client.get("/cards/authenticate/AAAA0001", params={"station_id": "CP1"}, headers=api_key_headers)
+
+        assert response.json() == {"resident_id": me.id}
+
+    def test_a_card_that_started_a_charge_stays_and_is_no_longer_on_trial(self, user, make_refused_card, make_transaction, db):
+        self.add_card(user, make_refused_card)
+        make_transaction(db.get(Card, "AAAA0001"), logs=[(0, 7.0, 1.0)])
+        db.get(Card, "AAAA0001").onboarding_expires_at = datetime.utcnow() - timedelta(minutes=5)
+        db.commit()
+
+        cards = user.get("/cards/my_cards").json()["cards"]
+
+        assert [(card["rfid"], card["onboarding_expires_at"]) for card in cards] == [("AAAA0001", None)]
+
+    def test_a_card_that_started_a_charge_is_off_trial_even_before_the_time_is_up(self, user, make_refused_card, make_transaction, db):
+        self.add_card(user, make_refused_card)
+        make_transaction(db.get(Card, "AAAA0001"), logs=[(0, 7.0, 1.0)])
+
+        assert user.get("/cards/my_cards").json()["cards"][0]["onboarding_expires_at"] is None
+
+    def test_the_background_cleanup_offboards_cards_that_are_not_used(self, user, make_refused_card, db):
+        self.add_card(user, make_refused_card)
+        expires = db.get(Card, "AAAA0001").onboarding_expires_at
+
+        assert offboard_expired_cards(db, now=expires - timedelta(seconds=1)) == []
+        assert offboard_expired_cards(db, now=expires) == ["AAAA0001"]
+        assert db.get(Card, "AAAA0001") is None
 
 
 class TestStationAuthentication:

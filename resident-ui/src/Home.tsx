@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, App, Col, Row } from "antd";
+import { Alert, App, Col, Flex, Row } from "antd";
 import dayjs from "dayjs";
 import { useAuth } from "./contexts/AuthContext";
 import { getHouseholdMembers, inviteHouseholdMember, type HouseholdMember } from "./services/householdService";
@@ -7,15 +7,19 @@ import HouseholdMembersCard from "./components/HouseholdMembersCard";
 import UpcomingResidencyLanding from "./components/UpcomingResidencyLanding";
 import { calculateMonthlyEnergyStats, getAllCurrentResidentTransactions, type ChargeTransaction } from "./services/chargeTransactionService";
 import { addCard, getMyCards, getRefusedCards, updateCardName, type Card as CardType, type RefusedCard } from "./services/cardService";
-import { chargingCostService, type Tariff } from "./services/chargingCostService";
-import { useStationStatus } from "./hooks/useStationStatus";
 import AppHeader from "./components/AppHeader";
-import StationStatusCard from "./components/StationStatusCard";
+import { getSettings } from "./services/settingsService";
+import { getChargingNow, type ChargingNow } from "./services/chargingNowService";
+import WelcomeMessage from "./components/WelcomeMessage";
+import GreenImpactCards from "./components/GreenImpactCards";
+import YearlyEnergyCard from "./components/YearlyEnergyCard";
 import MonthlyUsageCard from "./components/MonthlyUsageCard";
-import UsageSummary from "./components/UsageSummary";
 import ChargesCard from "./components/ChargesCard";
 import MyCardsCard from "./components/MyCardsCard";
-import RefusedCardsCard from "./components/RefusedCardsCard";
+import NewCardAlert from "./components/NewCardAlert";
+import CardTrialAlert from "./components/CardTrialAlert";
+
+const REFRESH_MS = 5000;
 
 const Home: React.FC = () => {
   const { message } = App.useApp();
@@ -32,14 +36,13 @@ const Home: React.FC = () => {
   const location = user?.location?.label ?? null;
   const [householdMembers, setHouseholdMembers] = useState<HouseholdMember[]>([]);
   const [householdLoading, setHouseholdLoading] = useState(true);
-  const station = useStationStatus();
   const [transactions, setTransactions] = useState<ChargeTransaction[]>([]);
   const [transactionsLoading, setTransactionsLoading] = useState(true);
   const [cards, setCards] = useState<CardType[]>([]);
   const [cardsLoading, setCardsLoading] = useState(true);
   const [refusedCards, setRefusedCards] = useState<RefusedCard[]>([]);
-  const [rate, setRate] = useState<number | null>(null);
-  const [tariff, setTariff] = useState<Tariff | null>(null);
+  const [petrolPrice, setPetrolPrice] = useState<number | null>(null);
+  const [chargingNow, setChargingNow] = useState<ChargingNow | null>(null);
 
   const monthlyStats = useMemo(() => calculateMonthlyEnergyStats(transactions), [transactions]);
 
@@ -72,13 +75,20 @@ const Home: React.FC = () => {
     }
   }, []);
 
-  const loadRate = useCallback(async () => {
+  const loadChargingNow = useCallback(async () => {
     try {
-      const cost = await chargingCostService.getActiveChargingCost();
-      setRate(cost.current_kwh_price);
-      setTariff(cost.current_tariff);
+      setChargingNow(await getChargingNow());
     } catch (error) {
-      console.error("Error fetching active charging cost:", error);
+      console.error("Error fetching the charging status:", error);
+    }
+  }, []);
+
+  const loadPetrolPrice = useCallback(async () => {
+    try {
+      setPetrolPrice((await getSettings()).petrol_price_eur_liter);
+    } catch (error) {
+      // Without the petrol price the comparison with petrol is left out.
+      console.error("Error fetching the settings:", error);
     }
   }, []);
 
@@ -97,11 +107,34 @@ const Home: React.FC = () => {
     if (!isResident || isUpcoming) return;
     loadTransactions();
     loadCards();
+    loadPetrolPrice();
+    loadChargingNow();
     if (!isEnded) {
       loadRefusedCards();
-      loadRate();
     }
-  }, [isResident, isUpcoming, isEnded, loadTransactions, loadCards, loadRefusedCards, loadRate]);
+  }, [isResident, isUpcoming, isEnded, loadTransactions, loadCards, loadPetrolPrice, loadChargingNow, loadRefusedCards]);
+
+  // The rate and whether a session is going on change while the page is open.
+  useEffect(() => {
+    if (!isResident || isUpcoming) return;
+    const timer = setInterval(loadChargingNow, REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [isResident, isUpcoming, loadChargingNow]);
+
+  // A card that a charger refuses shows up as a question on top of the page, so look for new ones while the page is open.
+  useEffect(() => {
+    if (!isResident || isUpcoming || isEnded) return;
+    const timer = setInterval(loadRefusedCards, REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [isResident, isUpcoming, isEnded, loadRefusedCards]);
+
+  // A card on trial stops being on trial when it is used for a charge, so keep looking until then.
+  const hasCardOnTrial = cards.some((card) => card.onboarding_expires_at);
+  useEffect(() => {
+    if (!hasCardOnTrial) return;
+    const timer = setInterval(loadCards, REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [hasCardOnTrial, loadCards]);
 
   useEffect(() => {
     if (canInviteHousehold) loadHouseholdMembers();
@@ -122,7 +155,7 @@ const Home: React.FC = () => {
   const handleAddCard = async (stationId: string) => {
     try {
       await addCard(stationId);
-      message.success("Card added to your account");
+      message.success("Card added: start charging with it within 10 minutes");
       loadCards();
       loadRefusedCards();
     } catch (error) {
@@ -200,6 +233,17 @@ const Home: React.FC = () => {
       <AppHeader />
       <main className="page-container">
         <Row gutter={[16, 16]}>
+          <Col span={24}>
+            <WelcomeMessage fullName={user?.full_name ?? ""} chargingNow={chargingNow} transactions={transactions} petrolPriceEurLiter={petrolPrice} />
+          </Col>
+          {!isEnded && (refusedCards.length > 0 || hasCardOnTrial) && (
+            <Col span={24}>
+              <Flex vertical gap={16}>
+                <NewCardAlert refusedCards={refusedCards} onAdd={handleAddCard} />
+                <CardTrialAlert cards={cards} onExpired={loadCards} />
+              </Flex>
+            </Col>
+          )}
           {isEnded && formattedEndDate && (
             <Col span={24}>
               <Alert
@@ -220,28 +264,21 @@ const Home: React.FC = () => {
               />
             </Col>
           )}
-          {!isEnded && (
-            <Col xs={24} lg={10}>
-              <StationStatusCard {...station} rate={rate} tariff={tariff} />
-            </Col>
-          )}
-          <Col xs={24} lg={isEnded ? 24 : 14}>
-            <MonthlyUsageCard stats={monthlyStats} loading={transactionsLoading} />
+          <Col span={24}>
+            <GreenImpactCards transactions={transactions} loading={transactionsLoading} />
           </Col>
           <Col span={24}>
-            <UsageSummary transactions={transactions} loading={transactionsLoading} />
+            <YearlyEnergyCard transactions={transactions} loading={transactionsLoading} />
+          </Col>
+          <Col span={24}>
+            <MonthlyUsageCard stats={monthlyStats} loading={transactionsLoading} />
           </Col>
           <Col span={24}>
             <ChargesCard transactions={transactions} loading={transactionsLoading} />
           </Col>
-          <Col xs={24} lg={isEnded ? 24 : 12}>
+          <Col span={24}>
             <MyCardsCard cards={cards} loading={cardsLoading} onRename={handleRenameCard} readOnly={isEnded} />
           </Col>
-          {!isEnded && (
-            <Col xs={24} lg={12}>
-              <RefusedCardsCard refusedCards={refusedCards} onAdd={handleAddCard} />
-            </Col>
-          )}
           {canInviteHousehold && (
             <Col span={24}>
               <HouseholdMembersCard
