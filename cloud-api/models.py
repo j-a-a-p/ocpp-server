@@ -396,6 +396,19 @@ class EnergyPriceVersion(Base):
     created = Column(DateTime, nullable=False, server_default=func.now())
 
 
+PRICING_STRATEGIES = ("normaal_dal", "day_ahead_15min")
+
+
+class PricingStrategy(Base):
+    """A pricing strategy that management can switch on or off. The strategy in use (the price_type of the current
+    EnergyPriceVersion) must be enabled. A missing row counts as enabled."""
+    __tablename__ = "pricing_strategies"
+
+    code = Column(String, primary_key=True)
+    enabled = Column(Boolean, nullable=False, default=True, server_default="1")
+    updated_at = Column(DateTime, nullable=False, server_default=func.now())
+
+
 class Settings(Base):
     """The general settings, one row (id 1). petrol_price_eur_liter is what a liter of petrol costs: the resident
     portal compares what a resident paid for charging with what the same energy would cost in a petrol car."""

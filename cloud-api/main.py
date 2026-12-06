@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from routes import residents, households, locations, cards, auth, charge_transactions, power_logs, charging_costs, charging_profiles, stations, settings, charging_now
 from routes import day_ahead as day_ahead_routes
+from routes import pricing_strategies
 from day_ahead import run_daily_retrieval
 from onboarding import run_offboarding
 
@@ -45,6 +46,7 @@ app.include_router(power_logs.router)
 app.include_router(stations.router)
 app.include_router(charging_costs.router)
 app.include_router(day_ahead_routes.router)
+app.include_router(pricing_strategies.router)
 app.include_router(settings.router)
 app.include_router(charging_now.router)
 app.include_router(charging_profiles.router, prefix="/charging-profiles", tags=["charging-profiles"])

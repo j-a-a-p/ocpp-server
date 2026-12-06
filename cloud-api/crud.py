@@ -3,6 +3,7 @@ from sqlalchemy import and_, or_
 from models import (
     Household, Location, Resident, ResidentStatus, Role, Card, RefusedCard,
     ChargingProfile, ProfileType, ProfileStatus, EnergyPriceVersion, Price, TARIFF_TYPES,
+    PRICING_STRATEGIES, PricingStrategy,
 )
 from pricing import DEFAULT_VAT_PERCENT
 from schemas import CardBase, ChargingProfileCreate, ChargingProfileUpdate
@@ -246,6 +247,25 @@ def energy_price_versions(db: Session) -> list[EnergyPriceVersion]:
         db.commit()
         db.refresh(versions[0])
     return versions
+
+def pricing_strategies(db: Session) -> list[PricingStrategy]:
+    """Every pricing strategy with its enabled flag, in the order of PRICING_STRATEGIES. A missing row is created
+    enabled, like the migration does."""
+    rows = {row.code: row for row in db.query(PricingStrategy).all()}
+    missing = [code for code in PRICING_STRATEGIES if code not in rows]
+    for code in missing:
+        rows[code] = PricingStrategy(code=code, enabled=True)
+        db.add(rows[code])
+    if missing:
+        db.commit()
+        for code in missing:
+            db.refresh(rows[code])
+    return [rows[code] for code in PRICING_STRATEGIES]
+
+def pricing_strategy_enabled(db: Session, code: str) -> bool:
+    """Whether management allows the strategy. A missing row counts as enabled."""
+    row = db.get(PricingStrategy, code)
+    return row is None or bool(row.enabled)
 
 def energy_price_at(versions: list[EnergyPriceVersion], moment: datetime) -> EnergyPriceVersion:
     """The version that applies at a moment (UTC, without timezone): the newest one that started at or before it.

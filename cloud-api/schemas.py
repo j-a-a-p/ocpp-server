@@ -356,6 +356,15 @@ class SettingsUpdate(BaseModel):
 class SettingsResponse(SettingsUpdate):
     updated_at: datetime
 
+class PricingStrategyUpdate(BaseModel):
+    """Switches a pricing strategy on or off."""
+    enabled: bool
+
+class PricingStrategyResponse(PricingStrategyUpdate):
+    code: Literal["normaal_dal", "day_ahead_15min"]
+    in_use: bool  # the strategy that is used for charging now; it cannot be switched off
+    updated_at: datetime
+
 class DayAheadPeriodResponse(BaseModel):
     starts_at: datetime  # UTC, the start of a 15 minute period
     market_price_eur_mwh: float  # the day-ahead market price as published

@@ -10,7 +10,7 @@ All timestamps are UTC. Foreign keys are enforced (`PRAGMA foreign_keys=ON`).
 > This file is kept up to date by the Cursor rule `.cursor/rules/data-model.mdc`. Update it in the same change as
 > any change to the models or migrations.
 >
-> Last migration covered: **V27**.
+> Last migration covered: **V28**.
 
 ## Entity relationship diagram
 
@@ -153,11 +153,17 @@ erDiagram
         real petrol_price_eur_liter
         datetime updated_at
     }
+
+    PRICING_STRATEGIES {
+        text code PK "normaal_dal | day_ahead_15min"
+        boolean enabled
+        datetime updated_at
+    }
 ```
 
 `charge_transactions.station_id`, `refused_cards.station_id` and `station_connections.station_id` all hold the same
 OCPP station id, but there is no `stations` table: stations are not stored, only what they did.
-`refused_cards`, `station_connections`, `prices`, `charging_profiles`, `locations`, `day_ahead_prices`, `energy_price_versions`, `station_max_power` and `settings` have no foreign keys of their own.
+`refused_cards`, `station_connections`, `prices`, `charging_profiles`, `locations`, `day_ahead_prices`, `energy_price_versions`, `station_max_power`, `settings` and `pricing_strategies` have no foreign keys of their own.
 `auth_sessions.resident_id` references `residents` and is deleted with the resident.
 
 ## Tables
@@ -419,6 +425,19 @@ when it is missing. Everybody who is signed in can read it (`GET /settings/`), a
 | `petrol_price_eur_liter` | REAL | no | default 2.0, above 0; the price of a liter of petrol. The resident portal uses it to show what the charged energy would have cost in a petrol car |
 | `updated_at` | DATETIME | no | default now |
 
+### `pricing_strategies`
+
+Which pricing strategies management allows, one row per strategy, added by V28. `code` is the same value as
+`energy_price_versions.price_type`. A strategy that is off stays stored; it just cannot be chosen, and the energy price
+cannot be switched to it. The strategy in use (the `price_type` of the current energy price version) cannot be switched
+off. Both rows start enabled. A missing row counts as enabled, and the API creates it.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `code` | TEXT | no | PK; `normaal_dal` or `day_ahead_15min` |
+| `enabled` | INTEGER | no | default 1; 0 or 1 |
+| `updated_at` | DATETIME | no | default now |
+
 ## Deleting data
 
 - A card cannot be deleted while a charge refers to it, and a resident cannot be deleted while a card refers to
@@ -433,6 +452,6 @@ when it is missing. Everybody who is signed in can read it (`GET /settings/`), a
 
 - `households`: only `id`, `start_date`, `end_date`.
 - `cards`: without `name` and `onboarding_expires_at`.
-- Not declared: `locations`, `prices`, `charging_profiles`, `day_ahead_prices`, `energy_price_versions`, `auth_sessions`, `settings`.
+- Not declared: `locations`, `prices`, `charging_profiles`, `day_ahead_prices`, `energy_price_versions`, `auth_sessions`, `settings`, `pricing_strategies`.
 - `station_max_power`: declared in full (the station controller writes it).
 - `residents`, `charge_transactions`, `power_logs`, `refused_cards`, `station_connections` match the cloud API models.
