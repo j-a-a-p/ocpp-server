@@ -1,10 +1,15 @@
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 import secrets
 from constants import JWT_SECRET, INVITE_URL, INVITE_EXPIRATION_DAYS, JWT_EXPIRATION_DAYS
 import jwt
 from typing import Iterable, Optional
+from fastapi import Request, Response
+from sqlalchemy.orm import Session
 from ses_mail_sender import SESEmailSender
 from email_templates import render_action_email
+from models import AuthSession
+from security import request_is_https
 import logging
 
 # Set up logging
@@ -16,23 +21,121 @@ def generate_invitation_token() -> tuple[str, datetime]:
     expires_at = datetime.utcnow() + timedelta(days=INVITE_EXPIRATION_DAYS)
     return token, expires_at
 
-def generate_auth_token(resident_id: int) -> str:
-    """Generate a JWT token for authenticated residents."""
+@dataclass(frozen=True)
+class VerifiedAuthToken:
+    resident_id: int
+    jti: Optional[str]
+    expires_at: datetime
+
+
+def generate_auth_token(resident_id: int, token_id: str, expires_at: Optional[datetime] = None) -> str:
+    """A JWT for one device session. `token_id` is the `jti` and matches `auth_sessions.token_id`."""
+    exp = expires_at or (datetime.utcnow() + timedelta(days=JWT_EXPIRATION_DAYS))
     return jwt.encode(
-        {"resident_id": resident_id, "exp": datetime.utcnow() + timedelta(days=JWT_EXPIRATION_DAYS)},
+        {"resident_id": resident_id, "jti": token_id, "exp": exp},
         JWT_SECRET,
-        algorithm="HS256"
+        algorithm="HS256",
     )
 
-def verify_auth_token(token: str) -> Optional[int]:
-    """Verify and decode the JWT token."""
+
+def verify_auth_token(token: str) -> Optional[VerifiedAuthToken]:
+    """The resident, the session id and the expiry of a valid JWT. None when it is missing, bad or expired.
+
+    A token from before sessions existed has no `jti`. It is still valid until it expires; the caller
+    turns it into a session on first use.
+    """
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
-        return payload.get("resident_id")
-    except jwt.ExpiredSignatureError:
+    except jwt.PyJWTError:
         return None
-    except jwt.InvalidTokenError:
+    resident_id = payload.get("resident_id")
+    exp = payload.get("exp")
+    if not isinstance(resident_id, int) or not isinstance(exp, int):
         return None
+    jti = payload.get("jti")
+    if jti is not None and not isinstance(jti, str):
+        return None
+    return VerifiedAuthToken(resident_id=resident_id, jti=jti, expires_at=datetime.utcfromtimestamp(exp))
+
+
+# Checked in this order: Edge and Chrome both mention Chrome and Safari in the User-Agent.
+_BROWSERS = (
+    ("Edg/", "Edge"),
+    ("EdgiOS", "Edge"),
+    ("OPR/", "Opera"),
+    ("Opera", "Opera"),
+    ("Chrome/", "Chrome"),
+    ("CriOS", "Chrome"),
+    ("Firefox/", "Firefox"),
+    ("FxiOS", "Firefox"),
+    ("Safari/", "Safari"),
+)
+
+
+def describe_device(user_agent: Optional[str]) -> str:
+    """A short name for the device list, such as "Chrome on Windows". No extra dependency."""
+    if not user_agent or not user_agent.strip():
+        return "Unknown device"
+    browser = next((name for needle, name in _BROWSERS if needle in user_agent), None)
+    if "iPhone" in user_agent:
+        os_name = "iPhone"
+    elif "iPad" in user_agent:
+        os_name = "iPad"
+    elif "Android" in user_agent:
+        os_name = "Android"
+    elif "Windows" in user_agent:
+        os_name = "Windows"
+    elif "Mac OS X" in user_agent or "Macintosh" in user_agent:
+        os_name = "macOS"
+    elif "Linux" in user_agent:
+        os_name = "Linux"
+    else:
+        os_name = None
+    if browser and os_name:
+        return f"{browser} on {os_name}"
+    return browser or os_name or "Unknown device"
+
+
+def create_auth_session(
+    db: Session, resident_id: int, user_agent: Optional[str], expires_at: Optional[datetime] = None,
+) -> tuple[AuthSession, str]:
+    """A new device session and the cookie value for it. `expires_at` keeps the lifetime of an old cookie."""
+    expires_at = (expires_at or datetime.utcnow() + timedelta(days=JWT_EXPIRATION_DAYS)).replace(microsecond=0)
+    now = datetime.utcnow().replace(microsecond=0)
+    session = AuthSession(
+        resident_id=resident_id,
+        token_id=secrets.token_urlsafe(32),
+        device_name=describe_device(user_agent),
+        created=now,
+        last_used_at=now,
+        expires_at=expires_at,
+    )
+    db.add(session)
+    db.commit()
+    db.refresh(session)
+    return session, generate_auth_token(resident_id, session.token_id, expires_at)
+
+
+def set_auth_cookie(response: Response, request: Request, token: str, expires_at: datetime, *, secure: Optional[bool] = None) -> None:
+    """The auth cookie. It lasts until the session expires, so a kept-alive old login is not extended."""
+    remaining = int((expires_at - datetime.utcnow()).total_seconds())
+    response.set_cookie(
+        key="auth_token",
+        value=token,
+        httponly=True,
+        secure=request_is_https(request) if secure is None else secure,
+        samesite="lax",
+        max_age=max(remaining, 0),
+    )
+
+
+def clear_auth_cookie(response: Response, request: Request) -> None:
+    response.delete_cookie(
+        key="auth_token",
+        httponly=True,
+        secure=request_is_https(request),
+        samesite="lax",
+    )
     
 # What each role gets in the invitation: the portal to use and what it is for. A new role needs an entry here.
 ROLE_PORTALS = {

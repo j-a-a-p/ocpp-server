@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Response, Depends
+from fastapi import APIRouter, HTTPException, Request, Response, Depends
 from sqlalchemy.orm import Session
 from schemas import ResidentResponse, ResidentCreate, ResidentUpdate, HouseholdMemberCreate
 from crud import (
@@ -7,11 +7,10 @@ from crud import (
     count_other_active_managers, check_household_date_conflict,
 )
 from dependencies import get_db_dependency, require_manager, require_resident
-from invite import generate_invitation_token, send_invitation_email, generate_auth_token
+from invite import generate_invitation_token, send_invitation_email, create_auth_session, set_auth_cookie
 from datetime import datetime
 from models import Household, Resident, ResidentStatus, Role
 from tariff import local_today
-from constants import JWT_EXPIRATION_DAYS
 import logging
 
 logger = logging.getLogger(__name__)
@@ -227,7 +226,7 @@ def send_invitation(
     return resident
 
 @router.post("/activate/{token}")
-def activate_resident(token: str, response: Response, db: Session = Depends(get_db_dependency)):
+def activate_resident(token: str, request: Request, response: Response, db: Session = Depends(get_db_dependency)):
     """Activate a resident account using invitation token. No authentication required as this is the activation endpoint."""
     resident = db.query(Resident).filter(Resident.invite_token == token).first()
     if not resident:
@@ -242,16 +241,8 @@ def activate_resident(token: str, response: Response, db: Session = Depends(get_
         "invite_expires_at": None
     })
 
-    auth_token = generate_auth_token(resident.id)
-
-    response.set_cookie(
-        key="auth_token",
-        value=auth_token,
-        httponly=True,
-        secure=True,
-        samesite="lax",
-        max_age=JWT_EXPIRATION_DAYS * 24 * 60 * 60
-    )
+    session, auth_token = create_auth_session(db, resident.id, request.headers.get("user-agent"))
+    set_auth_cookie(response, request, auth_token, session.expires_at, secure=True)
 
     # The roles tell the portal where to send the new account: a manager who cannot charge has nothing to do in the resident portal.
     return {"message": "Account activated successfully", "roles": resident.role_names}

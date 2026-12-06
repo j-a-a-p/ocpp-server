@@ -285,8 +285,13 @@ def login_as(session_factory, outbox):
     """A client with the cookie of the given resident, like after following a login link."""
 
     def login(resident: Resident) -> TestClient:
+        database = session_factory()
+        try:
+            _session, token = invite.create_auth_session(database, resident.id, None)
+        finally:
+            database.close()
         browser = TestClient(app)
-        browser.cookies.set("auth_token", invite.generate_auth_token(resident.id))
+        browser.cookies.set("auth_token", token)
         return browser
 
     return login

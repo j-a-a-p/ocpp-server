@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, Integer, String, ForeignKey, DateTime, Enum, Float, Date, literal
+from sqlalchemy import Boolean, Column, Integer, String, ForeignKey, DateTime, Enum, Float, Date, Index, literal
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from database import Base
@@ -162,6 +162,12 @@ class Resident(Base):
 
     household = relationship("Household", back_populates="members")
     cards = relationship("Card", back_populates="resident")
+    auth_sessions = relationship(
+        "AuthSession",
+        back_populates="resident",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
     @property
     def role_names(self) -> list[str]:
@@ -221,6 +227,27 @@ class Resident(Base):
     def has_role_sql(cls, role: Role):
         """SQL condition: the account has this role. Matches whole role names, not parts of them."""
         return (literal(",") + cls.roles + literal(",")).like(f"%,{role.value},%")
+
+
+class AuthSession(Base):
+    """A device that is signed in. The JWT `jti` is `token_id`."""
+
+    __tablename__ = "auth_sessions"
+    __table_args__ = (
+        Index("idx_auth_sessions_token_id", "token_id", unique=True),
+        Index("idx_auth_sessions_resident_id", "resident_id"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    resident_id = Column(Integer, ForeignKey("residents.id", ondelete="CASCADE"), nullable=False)
+    token_id = Column(String, nullable=False)
+    device_name = Column(String, nullable=False)
+    created = Column(DateTime, nullable=False)
+    last_used_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+
+    resident = relationship("Resident", back_populates="auth_sessions")
+
 
 class Card(Base):
     __tablename__ = "cards"

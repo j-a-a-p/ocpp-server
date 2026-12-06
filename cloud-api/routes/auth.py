@@ -1,13 +1,14 @@
-from fastapi import APIRouter, HTTPException, Request, Response, Query, Depends
+from fastapi import APIRouter, HTTPException, Request, Response, Query, Depends, Cookie
 from sqlalchemy.orm import Session
 from dependencies import get_db_dependency, get_authenticated_active_resident
 from crud import get_resident_by_email, update_resident
-from invite import generate_invitation_token, send_login_email, generate_auth_token, verify_auth_token
+from invite import (
+    clear_auth_cookie, create_auth_session, generate_invitation_token, send_login_email,
+    set_auth_cookie, verify_auth_token,
+)
 from datetime import datetime, timedelta
-from models import ResidentStatus, Resident, Role
+from models import AuthSession, ResidentStatus, Resident, Role
 from schemas import LocationInfo
-from constants import JWT_EXPIRATION_DAYS
-from security import request_is_https
 import logging
 
 # Set up logging
@@ -118,19 +119,10 @@ def login_resident(token: str, request: Request, response: Response, db: Session
             "login_expires_at": None
         })
         
-        # Generate auth token
-        auth_token = generate_auth_token(resident.id)
-        
-        # Set cookie
-        response.set_cookie(
-            key="auth_token",
-            value=auth_token,
-            httponly=True,
-            secure=request_is_https(request),
-            samesite="lax",
-            max_age=JWT_EXPIRATION_DAYS * 24 * 60 * 60
-        )
-        
+        # A login adds a session for this device and leaves every other device signed in.
+        session, auth_token = create_auth_session(db, resident.id, request.headers.get("user-agent"))
+        set_auth_cookie(response, request, auth_token, session.expires_at)
+
         return {"message": "Login successful"}
         
     except HTTPException:
@@ -141,15 +133,76 @@ def login_resident(token: str, request: Request, response: Response, db: Session
         raise HTTPException(status_code=500, detail="Internal server error")
 
 @router.post("/logout")
-def logout(request: Request, response: Response):
-    """Log out: remove the auth cookie. It is httponly, so only the server can do this."""
-    response.delete_cookie(
-        key="auth_token",
-        httponly=True,
-        secure=request_is_https(request),
-        samesite="lax",
-    )
+def logout(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db_dependency),
+    auth_token: str = Cookie(None),
+):
+    """Log out this device: delete its session and remove the auth cookie. The cookie is httponly, so only the server can do this."""
+    if auth_token:
+        verified = verify_auth_token(auth_token)
+        if verified and verified.jti:
+            db.query(AuthSession).filter(AuthSession.token_id == verified.jti).delete(synchronize_session=False)
+            db.commit()
+    clear_auth_cookie(response, request)
     return {"message": "Logged out"}
+
+
+def _current_session_id(request: Request) -> int | None:
+    session = getattr(request.state, "auth_session", None)
+    return session.id if session is not None else None
+
+
+def _device(session: AuthSession, current_id: int | None) -> dict:
+    return {
+        "id": session.id,
+        "device_name": session.device_name,
+        "created": session.created,
+        "last_used_at": session.last_used_at,
+        "is_current": session.id == current_id,
+    }
+
+
+@router.get("/sessions")
+def list_sessions(
+    request: Request,
+    resident: Resident = Depends(get_authenticated_active_resident),
+    db: Session = Depends(get_db_dependency),
+):
+    """The devices signed in to this account, most recently used first."""
+    now = datetime.utcnow()
+    sessions = (
+        db.query(AuthSession)
+        .filter(AuthSession.resident_id == resident.id, AuthSession.expires_at > now)
+        .order_by(AuthSession.last_used_at.desc(), AuthSession.id.desc())
+        .all()
+    )
+    return [_device(session, _current_session_id(request)) for session in sessions]
+
+
+@router.delete("/sessions/{session_id}")
+def revoke_session(
+    session_id: int,
+    request: Request,
+    response: Response,
+    resident: Resident = Depends(get_authenticated_active_resident),
+    db: Session = Depends(get_db_dependency),
+):
+    """Sign one of this account's devices out. Signing out this device also removes the cookie."""
+    session = (
+        db.query(AuthSession)
+        .filter(AuthSession.id == session_id, AuthSession.resident_id == resident.id)
+        .first()
+    )
+    if not session:
+        raise HTTPException(status_code=404, detail="Device not found")
+    is_current = _current_session_id(request) == session.id
+    db.delete(session)
+    db.commit()
+    if is_current:
+        clear_auth_cookie(response, request)
+    return {"message": "Signed out"}
 
 @router.get("/validate")
 def validate_token(

@@ -4,6 +4,7 @@ import ProtectedRoute from "./components/ProtectedRoute";
 import Activate from "./Activate";
 import Login from "./Login";
 import Home from "./Home";
+import Settings from "./Settings";
 
 function App() {
   return (
@@ -13,6 +14,11 @@ function App() {
           <Route path="/" element={
             <ProtectedRoute>
               <Home />
+            </ProtectedRoute>
+          } />
+          <Route path="/settings" element={
+            <ProtectedRoute>
+              <Settings />
             </ProtectedRoute>
           } />
           <Route path="/activate" element={<Activate />} />

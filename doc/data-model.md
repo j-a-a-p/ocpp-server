@@ -10,7 +10,7 @@ All timestamps are UTC. Foreign keys are enforced (`PRAGMA foreign_keys=ON`).
 > This file is kept up to date by the Cursor rule `.cursor/rules/data-model.mdc`. Update it in the same change as
 > any change to the models or migrations.
 >
-> Last migration covered: **V24**.
+> Last migration covered: **V25**.
 
 ## Entity relationship diagram
 
@@ -18,6 +18,7 @@ All timestamps are UTC. Foreign keys are enforced (`PRAGMA foreign_keys=ON`).
 erDiagram
     LOCATIONS ||--o{ HOUSEHOLDS : "is lived in by"
     HOUSEHOLDS ||--o{ RESIDENTS : "has members"
+    RESIDENTS ||--o{ AUTH_SESSIONS : "signs in from"
     RESIDENTS ||--o{ CARDS : "owns"
     CARDS ||--o{ CHARGE_TRANSACTIONS : "starts"
     CHARGE_TRANSACTIONS ||--o{ POWER_LOGS : "records"
@@ -51,6 +52,16 @@ erDiagram
         datetime invite_expires_at
         text login_token UK
         datetime login_expires_at
+    }
+
+    AUTH_SESSIONS {
+        integer id PK
+        integer resident_id FK
+        text token_id UK "JWT jti"
+        text device_name
+        datetime created
+        datetime last_used_at
+        datetime expires_at
     }
 
     CARDS {
@@ -140,6 +151,7 @@ erDiagram
 `charge_transactions.station_id`, `refused_cards.station_id` and `station_connections.station_id` all hold the same
 OCPP station id, but there is no `stations` table: stations are not stored, only what they did.
 `refused_cards`, `station_connections`, `prices`, `charging_profiles`, `locations`, `day_ahead_prices`, `energy_price_versions` and `station_max_power` have no foreign keys of their own.
+`auth_sessions.resident_id` references `residents` and is deleted with the resident.
 
 ## Tables
 
@@ -204,6 +216,22 @@ Indexes: `idx_residents_email (email)`, `idx_residents_login_token (login_token)
 
 Legacy columns that are still in the table but no longer used (cleared by V20; the address lives on `locations`, linked from `households`, since V21):
 `reference`, `street_name`, `house_number`, `house_number_suffix`, `zip_code`, `city`, `household_head_id`.
+
+### `auth_sessions`
+
+One device that is signed in. The auth cookie is a JWT whose `jti` is `token_id`, so a phone and a laptop each have their own row and either one can be signed out on its own. A cookie from before this table existed is turned into a row on its first request, keeping that cookie's expiry.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | INTEGER | no | PK, autoincrement |
+| `resident_id` | INTEGER | no | FK to `residents.id`, `ON DELETE CASCADE` |
+| `token_id` | TEXT | no | unique; the JWT `jti` |
+| `device_name` | TEXT | no | from the User-Agent, for example "Chrome on Windows" |
+| `created` | DATETIME | no | when the device signed in |
+| `last_used_at` | DATETIME | no | touched at most every few minutes |
+| `expires_at` | DATETIME | no | the same moment the JWT expires |
+
+Indexes: `idx_auth_sessions_token_id (token_id)` unique, `idx_auth_sessions_resident_id (resident_id)`.
 
 ### `cards`
 
@@ -371,6 +399,7 @@ day-ahead optimizer uses it as the upper limit per period.
 
 - A card cannot be deleted while a charge refers to it, and a resident cannot be deleted while a card refers to
   them (`ON DELETE RESTRICT`).
+- Deleting a resident deletes that resident's auth sessions (`ON DELETE CASCADE`).
 - Deleting a charge deletes its power logs (`ON DELETE CASCADE`).
 - A location cannot be deleted while a household refers to it (the API answers 409).
 
@@ -380,6 +409,6 @@ day-ahead optimizer uses it as the upper limit per period.
 
 - `households`: only `id`, `start_date`, `end_date`.
 - `cards`: without `name`.
-- Not declared: `locations`, `prices`, `charging_profiles`, `day_ahead_prices`, `energy_price_versions`.
+- Not declared: `locations`, `prices`, `charging_profiles`, `day_ahead_prices`, `energy_price_versions`, `auth_sessions`.
 - `station_max_power`: declared in full (the station controller writes it).
 - `residents`, `charge_transactions`, `power_logs`, `refused_cards`, `station_connections` match the cloud API models.

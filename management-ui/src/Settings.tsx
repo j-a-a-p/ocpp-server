@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { App, Button, Card, DatePicker, Flex, Form, InputNumber, Modal, Table, Tag, Typography } from "antd";
 import { EuroOutlined, PlusOutlined } from "@ant-design/icons";
 import { chargingCostService, Price, ChargingCostCreate } from "./services/chargingCostService";
+import DevicesCard from "./components/DevicesCard";
 import EnergyPriceCard from "./components/EnergyPriceCard";
 import PriceComparisonCard from "./components/PriceComparisonCard";
 import dayjs from "dayjs";
@@ -229,6 +230,7 @@ const Settings: React.FC = () => {
     </Card>
     <PriceComparisonCard />
     <EnergyPriceCard />
+    <DevicesCard />
     </Flex>
   );
 };

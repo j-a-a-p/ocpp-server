@@ -6,6 +6,17 @@ import Settings from "./Settings";
 import { json, mockFetch, requests } from "./test/mockFetch";
 import { renderWithProviders } from "./test/render";
 
+vi.mock("./contexts/AuthContext", () => ({
+  useAuth: () => ({
+    isAuthenticated: true,
+    isLoading: false,
+    serverAvailable: true,
+    noAccess: false,
+    checkAuth: async () => {},
+    logout: async () => {},
+  }),
+}));
+
 // A price as the API sends it: the total, the two taxes in it, and the net price calculated from them.
 const price = (
   id: number,
@@ -41,6 +52,7 @@ const energyPriceRoute = {
     price_type: "normaal_dal", energy_target_kwh: 0, deadline_time: "07:00", markup_eur_kwh: 0, energy_tax_eur_kwh: 0,
     vat_percent: 21, updated_at: "2026-11-01T08:00:00", max_power_kw: null,
   }),
+  "GET /auth/sessions": json([]),
 };
 
 // The first table is the one of the charging costs; the comparison card has its own.
@@ -62,6 +74,8 @@ describe("Settings", () => {
     renderWithProviders(<Settings />);
 
     await screen.findByText("€0.3100");
+    expect(screen.getByText("Devices")).toBeInTheDocument();
+    expect(screen.getByText("No devices are signed in")).toBeInTheDocument();
     const rows = rowsOf();
     // 0.31 / 1.21 = 0.2562 net and 0.0538 VAT; the energy tax of a price that was entered without one is 0.
     expect(rows[0].slice(0, 6)).toEqual(["Normaal", "€0.2562", "€0.0000", "€0.0538 (21%)", "€0.3100", "Current"]);

@@ -4,6 +4,17 @@
 - **Production**: `https://apt.aircokopen.nu/api/`
 - **Development**: `http://localhost:8000/`
 
+## Auth
+
+Cookie authentication. A login creates one session for that device and leaves the others signed in.
+
+- `POST /auth/request-access?email=&flow=resident|management` mails a login link.
+- `POST /auth/login/{token}` sets the `auth_token` cookie for this device.
+- `POST /auth/logout` signs out this device.
+- `GET /auth/validate` returns the signed-in account. `?flow=management` also needs the manager role.
+- `GET /auth/sessions` lists this account's devices: `id`, `device_name`, `created`, `last_used_at`, `is_current`. Most recently used first.
+- `DELETE /auth/sessions/{id}` signs that device out (404 when it is not this account's). Signing out the current device also removes the cookie.
+
 ## Available GET Endpoints
 
 ### Residents Endpoints

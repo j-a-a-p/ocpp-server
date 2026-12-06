@@ -61,8 +61,10 @@ The known roles are in the `Role` enum in `cloud-api/models.py`.
 
 2. **Auth Tokens**: Used for session management
    - JWT-based with 180-day expiration
+   - One token per device. The JWT `jti` matches a row in `auth_sessions`, so a phone and a laptop can be signed in at the same time
    - Stored as HTTP-only cookie
-   - Validated on every protected request
+   - Validated on every protected request: the signature, the expiry and the session row
+   - A cookie from before sessions existed has no `jti`. The first request with it creates a session, keeps the old expiry, and sets a new cookie, so that device stays signed in
 
 3. **Invitation Tokens**: Used for account activation
    - 30-day expiration
@@ -71,13 +73,9 @@ The known roles are in the `Role` enum in `cloud-api/models.py`.
 #### Authentication Check Pattern
 
 ```python
-# Standard authentication check for protected endpoints
-if not auth_token:
-    raise HTTPException(status_code=401, detail="Missing auth token")
-
-resident_id = verify_auth_token(auth_token)
-if not resident_id:
-    raise HTTPException(status_code=401, detail="Invalid auth token")
+# Protected endpoints depend on get_authenticated_active_resident.
+# It answers 401 when the cookie is missing, expired, or its session was signed out.
+resident = Depends(get_authenticated_active_resident)
 ```
 
 ### Frontend Authentication
@@ -126,7 +124,7 @@ Different email subjects and content for each flow to provide clear context to u
 ### Token Security
 
 - **Login Tokens**: 1-hour expiration for email links
-- **Auth Tokens**: 180-day expiration (JWT)
+- **Auth Tokens**: 180-day expiration (JWT). Signing out one device deletes only that session
 - **Invitation Tokens**: 30-day expiration for account activation
 
 ### Cookie Security
@@ -159,12 +157,7 @@ Different email subjects and content for each flow to provide clear context to u
 
 ```python
 # Example authentication check
-if not auth_token:
-    raise HTTPException(status_code=401, detail="Missing auth token")
-
-resident_id = verify_auth_token(auth_token)
-if not resident_id:
-    raise HTTPException(status_code=401, detail="Invalid auth token")
+resident = Depends(get_authenticated_active_resident)
 ```
 
 ### Frontend API Calls
@@ -199,8 +192,9 @@ else:
 ### Database Schema
 
 - `residents` table stores user information
-- `login_token` and `login_expires_at` for email authentication
-- `auth_token` stored as HTTP-only cookie
+- `login_token` and `login_expires_at` for email authentication. One link at a time; logging in on a second device needs its own link and creates its own session
+- `auth_sessions` stores each signed-in device (`token_id`, `device_name`, `created`, `last_used_at`, `expires_at`). Deleting the resident deletes the sessions
+- `auth_token` stored as HTTP-only cookie. `GET /auth/sessions` lists the caller's devices and `DELETE /auth/sessions/{id}` signs one out. `POST /auth/logout` deletes the session of this device and removes the cookie
 
 ## Troubleshooting
 

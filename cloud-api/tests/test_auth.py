@@ -1,11 +1,24 @@
 """Login by emailed link, and the cookie that keeps a resident logged in."""
 from datetime import datetime, timedelta
+from http.cookies import SimpleCookie
 
 import jwt
+from fastapi.testclient import TestClient
 
 import invite
 from conftest import INVITE_URL, JWT_SECRET
-from models import Resident, ResidentStatus
+from main import app
+from models import AuthSession, Resident, ResidentStatus
+
+CHROME_WINDOWS = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/120.0.0.0 Safari/537.36"
+)
+FIREFOX_MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:121.0) Gecko/20100101 Firefox/121.0"
+SAFARI_IPHONE = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    "Version/17.2 Mobile/15E148 Safari/604.1"
+)
 
 
 def stored_login_token(db, resident) -> str | None:
@@ -271,7 +284,7 @@ class TestValidate:
         assert client.get("/auth/validate").status_code == 401
 
     def test_cookie_of_a_resident_that_does_not_exist(self, client, outbox):
-        client.cookies.set("auth_token", invite.generate_auth_token(9999))
+        client.cookies.set("auth_token", invite.generate_auth_token(9999, "missing"))
 
         assert client.get("/auth/validate").status_code == 404
 
@@ -282,3 +295,133 @@ class TestValidate:
 
         assert response.status_code == 401
         assert response.json()["detail"] == "Account is not active"
+
+
+class TestDescribeDevice:
+    def test_browser_and_os(self):
+        assert invite.describe_device(CHROME_WINDOWS) == "Chrome on Windows"
+        assert invite.describe_device(FIREFOX_MAC) == "Firefox on macOS"
+        assert invite.describe_device(SAFARI_IPHONE) == "Safari on iPhone"
+        edge = CHROME_WINDOWS.replace("Safari/537.36", "Safari/537.36 Edg/120.0.0.0")
+        assert invite.describe_device(edge) == "Edge on Windows"
+        android = (
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/120.0.0.0 Mobile Safari/537.36"
+        )
+        assert invite.describe_device(android) == "Chrome on Android"
+
+    def test_unknown(self):
+        assert invite.describe_device(None) == "Unknown device"
+        assert invite.describe_device("   ") == "Unknown device"
+        assert invite.describe_device("not a browser") == "Unknown device"
+
+
+class TestSessions:
+    def sign_in(self, client, db, resident, user_agent: str) -> TestClient:
+        client.post("/auth/request-access", params={"email": resident.email})
+        browser = TestClient(app)
+        response = browser.post(
+            f"/auth/login/{stored_login_token(db, resident)}",
+            headers={"User-Agent": user_agent},
+        )
+        assert response.status_code == 200
+        return browser
+
+    def test_two_logins_are_two_devices_and_the_list_marks_this_one(self, client, db, make_resident):
+        resident = make_resident()
+        self.sign_in(client, db, resident, SAFARI_IPHONE)
+        laptop = self.sign_in(client, db, resident, CHROME_WINDOWS)
+
+        db.expire_all()
+        assert db.query(AuthSession).filter(AuthSession.resident_id == resident.id).count() == 2
+        devices = laptop.get("/auth/sessions").json()
+        assert [device["device_name"] for device in devices] == ["Chrome on Windows", "Safari on iPhone"]
+        assert [device["is_current"] for device in devices] == [True, False]
+        assert devices[0]["created"] and devices[0]["last_used_at"]
+
+    def test_signing_out_one_device_leaves_the_other_signed_in(self, client, db, make_resident):
+        resident = make_resident()
+        phone = self.sign_in(client, db, resident, SAFARI_IPHONE)
+        laptop = self.sign_in(client, db, resident, CHROME_WINDOWS)
+        phone_id = next(device["id"] for device in laptop.get("/auth/sessions").json() if not device["is_current"])
+
+        assert laptop.delete(f"/auth/sessions/{phone_id}").status_code == 200
+
+        assert phone.get("/auth/validate").status_code == 401
+        assert laptop.get("/auth/validate").status_code == 200
+
+    def test_signing_out_this_device_removes_the_cookie(self, client, db, make_resident):
+        browser = self.sign_in(client, db, make_resident(), CHROME_WINDOWS)
+        current = next(device for device in browser.get("/auth/sessions").json() if device["is_current"])
+
+        response = browser.delete(f"/auth/sessions/{current['id']}")
+
+        assert response.status_code == 200
+        assert "max-age=0" in response.headers["set-cookie"].lower()
+        assert browser.get("/auth/validate").status_code == 401
+
+    def test_one_account_cannot_sign_out_another_accounts_device(self, client, db, make_resident, login_as):
+        phone = self.sign_in(client, db, make_resident(), SAFARI_IPHONE)
+        phone_id = phone.get("/auth/sessions").json()[0]["id"]
+        other = login_as(make_resident(email="bob@example.com"))
+
+        assert other.delete(f"/auth/sessions/{phone_id}").status_code == 404
+        assert phone.get("/auth/validate").status_code == 200
+
+    def test_logging_out_removes_the_session(self, client, db, make_resident):
+        browser = self.sign_in(client, db, make_resident(), CHROME_WINDOWS)
+
+        assert browser.post("/auth/logout").status_code == 200
+
+        db.expire_all()
+        assert db.query(AuthSession).count() == 0
+
+    def test_activation_starts_a_session(self, client, db, make_resident):
+        resident = make_resident(
+            email="dave@example.com", status=ResidentStatus.INVITED,
+            invite_token="invite-token", invite_expires_at=datetime.utcnow() + timedelta(days=1),
+        )
+
+        response = client.post("/residents/activate/invite-token", headers={"User-Agent": CHROME_WINDOWS})
+
+        assert response.status_code == 200
+        payload = jwt.decode(response.cookies["auth_token"], JWT_SECRET, algorithms=["HS256"])
+        db.expire_all()
+        session = db.query(AuthSession).one()
+        assert session.resident_id == resident.id
+        assert session.device_name == "Chrome on Windows"
+        assert payload["jti"] == session.token_id
+
+    def test_a_cookie_from_before_sessions_keeps_the_device_signed_in(self, client, db, me):
+        exp = datetime.utcnow().replace(microsecond=0) + timedelta(days=12)
+        token = jwt.encode({"resident_id": me.id, "exp": exp}, JWT_SECRET, algorithm="HS256")
+        client.cookies.set("auth_token", token)
+
+        response = client.get("/auth/validate", headers={"User-Agent": CHROME_WINDOWS})
+
+        assert response.status_code == 200
+        # The jar can hold the old cookie and the replacement under different paths. The browser keeps one.
+        upgraded = SimpleCookie(response.headers["set-cookie"])["auth_token"].value
+        assert upgraded != token
+        client.cookies.clear()
+        client.cookies.set("auth_token", upgraded)
+        payload = jwt.decode(upgraded, JWT_SECRET, algorithms=["HS256"])
+        db.expire_all()
+        session = db.query(AuthSession).one()
+        assert session.token_id == payload["jti"]
+        assert session.device_name == "Chrome on Windows"
+        assert session.expires_at == datetime.utcfromtimestamp(jwt.decode(token, JWT_SECRET, algorithms=["HS256"])["exp"])
+        assert client.get("/auth/validate").status_code == 200
+        db.expire_all()
+        assert db.query(AuthSession).count() == 1
+
+    def test_an_expired_cookie_from_before_sessions_is_refused(self, client, db, me):
+        token = jwt.encode(
+            {"resident_id": me.id, "exp": datetime.utcnow() - timedelta(seconds=5)},
+            JWT_SECRET, algorithm="HS256",
+        )
+        client.cookies.set("auth_token", token)
+
+        assert client.get("/auth/validate").status_code == 401
+        db.expire_all()
+        assert db.query(AuthSession).count() == 0
