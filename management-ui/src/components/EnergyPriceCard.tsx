@@ -32,7 +32,14 @@ const toForm = (settings: EnergyPrice): FormValues => ({
 
 const required = (message: string) => [{ required: true, message }];
 
-const EnergyPriceCard: React.FC = () => {
+interface Props {
+  /** Price types that management switched off: they cannot be chosen. */
+  disabledTypes?: EnergyPriceType[];
+  /** Called after the energy price was saved, so the pricing strategy in use can be shown again. */
+  onSaved?: () => void;
+}
+
+const EnergyPriceCard: React.FC<Props> = ({ disabledTypes = [], onSaved }) => {
   const { message } = App.useApp();
   const [form] = Form.useForm<FormValues>();
   const [loading, setLoading] = useState(true);
@@ -94,6 +101,7 @@ const EnergyPriceCard: React.FC = () => {
       form.setFieldsValue(toForm(saved));
       setMaxPowerKw(saved.max_power_kw);
       message.success("Energy price saved");
+      onSaved?.();
     } catch (error) {
       console.error("Error saving the energy price:", error);
       message.error(error instanceof Error ? error.message : "An error occurred while saving the energy price.");
@@ -119,8 +127,12 @@ const EnergyPriceCard: React.FC = () => {
         <Form form={form} name="energy_price" layout="vertical" style={{ maxWidth: 560 }}>
           <Form.Item name="price_type" label="Price type" rules={required("Please choose a price type")}>
             <Radio.Group>
-              <Radio.Button value="normaal_dal">Normaal and dal</Radio.Button>
-              <Radio.Button value="day_ahead_15min">Day ahead 15 min</Radio.Button>
+              <Radio.Button value="normaal_dal" disabled={disabledTypes.includes("normaal_dal")}>
+                Normaal and dal
+              </Radio.Button>
+              <Radio.Button value="day_ahead_15min" disabled={disabledTypes.includes("day_ahead_15min")}>
+                Day ahead 15 min
+              </Radio.Button>
             </Radio.Group>
           </Form.Item>
 

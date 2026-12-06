@@ -118,6 +118,27 @@ describe("EnergyPriceCard", () => {
     expect(requests(fetchMock).filter((request) => request.startsWith("PUT"))).toHaveLength(1);
   });
 
+  it("cannot choose a price type that management switched off", async () => {
+    mockFetch({ "GET /energy-price": json(energyPrice) });
+
+    renderWithProviders(<EnergyPriceCard disabledTypes={["day_ahead_15min"]} />);
+    await screen.findByText("Normaal and dal");
+
+    expect(screen.getByRole("radio", { name: "Day ahead 15 min" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "Normaal and dal" })).toBeEnabled();
+  });
+
+  it("tells the page when the energy price was saved", async () => {
+    const onSaved = vi.fn();
+    mockFetch({ "GET /energy-price": json(energyPrice), "PUT /energy-price": json(energyPrice) });
+    renderWithProviders(<EnergyPriceCard onSaved={onSaved} />);
+    await screen.findByText("Normaal and dal");
+
+    await userEvent.click(screen.getByRole("button", { name: "Save energy price" }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+  });
+
   it("shows the reason when the server refuses the energy price", async () => {
     mockFetch({
       "GET /energy-price": json(energyPrice),
