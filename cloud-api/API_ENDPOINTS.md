@@ -15,6 +15,10 @@ Cookie authentication. A login creates one session for that device and leaves th
 - `GET /auth/sessions` lists this account's devices: `id`, `device_name`, `created`, `last_used_at`, `is_current`. Most recently used first.
 - `DELETE /auth/sessions/{id}` signs that device out (404 when it is not this account's). Signing out the current device also removes the cookie.
 
+## Backup
+
+- `POST /backup/` generates a consistent snapshot of the SQLite database (SQLite backup API, checked with `PRAGMA integrity_check`) and answers with it as a download (`cloud-YYYYMMDD-HHMMSS.db`). The snapshot is removed from the server after sending. Manager only.
+
 ## Settings
 
 - `GET /settings/` returns the general settings: `petrol_price_eur_liter` (2.0 by default) and `updated_at`. Any signed-in account.

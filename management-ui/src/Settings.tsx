@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { App, Button, Card, DatePicker, Flex, Form, InputNumber, Modal, Table, Tag, Typography } from "antd";
 import { EuroOutlined, PlusOutlined } from "@ant-design/icons";
 import { chargingCostService, Price, ChargingCostCreate } from "./services/chargingCostService";
+import BackupCard from "./components/BackupCard";
 import DevicesCard from "./components/DevicesCard";
 import EnergyPriceCard from "./components/EnergyPriceCard";
 import PetrolPriceCard from "./components/PetrolPriceCard";
@@ -235,6 +236,7 @@ const Settings: React.FC = () => {
     <EnergyPriceCard />
     <PetrolPriceCard />
     <DevicesCard />
+    <BackupCard />
     </Flex>
   );
 };
