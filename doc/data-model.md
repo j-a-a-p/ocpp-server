@@ -371,6 +371,11 @@ The day-ahead market price of the Dutch bidding zone, retrieved once a day from 
 15 minutes, so a day has 96 periods (92 or 100 on daylight saving days). Stored once: a retrieval that finds a period
 already stored leaves it alone. This is the precise log of the market prices: the markup, energy tax and VAT are added when a price is read (see `energy_price_versions`), so they are not stored here.
 
+Besides today and tomorrow, the history is filled in: at startup and once a day the days since the first charge
+(oldest `power_logs.created`) that do not have all their periods are retrieved, so every charge can be compared with the
+market price of its time (the Analysis pages). Until 2025-10-01 the market priced per hour; such an hourly price is
+stored as the same price for each of the four periods in that hour. Days that Energy-Charts has no prices of stay empty.
+
 | Column | Type | Null | Notes |
 |---|---|---|---|
 | `id` | INTEGER | no | PK, autoincrement |

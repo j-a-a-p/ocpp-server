@@ -6,17 +6,24 @@ retrieval that runs in the background of the cloud API.
 
 The table day_ahead_prices is the precise log of the market prices as published, in EUR/MWh. A stored period is never
 changed. The markup, energy tax and VAT are not stored with it: they are added when the price is read.
+
+The history is filled in too: the days since the first charge that have no (complete) prices are retrieved, so every
+charge can be compared with the market price of its time. The market priced per hour until 2025-10-01; an hourly price
+is stored as the price of each of the four periods in that hour.
 """
 import asyncio
 import logging
+from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
+from time import sleep
 
 import requests
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from database import SessionLocal
-from models import DayAheadPrice
-from tariff import LOCAL_TIMEZONE
+from models import DayAheadPrice, PowerLog
+from tariff import LOCAL_TIMEZONE, to_local
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +34,10 @@ PERIOD = timedelta(minutes=15)
 PUBLISHED_AT = time(14, 0)  # local time: tomorrow's prices are fetched from here on, once a day
 RETRY_EVERY = timedelta(minutes=30)  # while tomorrow's prices are still missing
 REQUEST_TIMEOUT_SECONDS = 30
+BACKFILL_CHUNK_DAYS = 31  # days per request when the history is retrieved
+BACKFILL_PAUSE_SECONDS = 3  # between two requests of the history
+RATE_LIMIT_WAIT_SECONDS = 30  # after a refusal for asking too often; times the number of the attempt
+RATE_LIMIT_RETRIES = 4
 
 
 def local_day_bounds_utc(day: date) -> tuple[datetime, datetime]:
@@ -65,11 +76,29 @@ def fetch_prices(first_day: date, last_day: date) -> list[tuple[datetime, float]
     stamps, prices = data["unix_seconds"], data["price"]
     if len(stamps) != len(prices):
         raise ValueError("The day-ahead prices and their times do not match")
-    return [
-        (datetime.fromtimestamp(stamp, tz=timezone.utc).replace(tzinfo=None), float(price))
-        for stamp, price in zip(stamps, prices)
-        if price is not None
-    ]
+
+    periods = []
+    for index, (stamp, price) in enumerate(zip(stamps, prices)):
+        if price is None:
+            continue
+        starts_at = datetime.fromtimestamp(stamp, tz=timezone.utc).replace(tzinfo=None)
+        # The market priced per hour until 2025-10-01 and per 15 minutes since. An hourly price is the price of each
+        # of the four periods in that hour, so a day is always complete with 92, 96 or 100 periods.
+        for part in range(_periods_in_step(stamps, index)):
+            periods.append((starts_at + part * PERIOD, float(price)))
+    return periods
+
+
+def _periods_in_step(stamps: list[int], index: int) -> int:
+    """How many 15 minute periods the price at stamps[index] covers: the time until the next price, or the time
+    since the one before it for the last price."""
+    if index + 1 < len(stamps):
+        step = stamps[index + 1] - stamps[index]
+    elif index > 0:
+        step = stamps[index] - stamps[index - 1]
+    else:
+        step = PERIOD.total_seconds()
+    return max(1, int(step // PERIOD.total_seconds()))
 
 
 def store_prices(db: Session, prices: list[tuple[datetime, float]]) -> int:
@@ -112,6 +141,76 @@ def retrieve(first_day: date, last_day: date) -> int:
     return added
 
 
+def first_charge_day(db: Session) -> date | None:
+    """The local day of the oldest power log: the day the charge statistics start. None without any charge."""
+    first = db.query(func.min(PowerLog.created)).scalar()
+    return to_local(first).date() if first else None
+
+
+def days_without_prices(db: Session, first_day: date, last_day: date) -> list[date]:
+    """The local days from first_day to last_day (both included) that do not have all their periods stored."""
+    start, _ = local_day_bounds_utc(first_day)
+    _, end = local_day_bounds_utc(last_day)
+    stored = Counter(
+        to_local(row[0]).date()
+        for row in db.query(DayAheadPrice.starts_at).filter(DayAheadPrice.starts_at >= start, DayAheadPrice.starts_at < end)
+    )
+    days = (first_day + timedelta(days=offset) for offset in range((last_day - first_day).days + 1))
+    return [day for day in days if stored[day] < periods_in_local_day(day)]
+
+
+def day_ranges(days: list[date], max_days: int = BACKFILL_CHUNK_DAYS) -> list[tuple[date, date]]:
+    """Groups days (in order) into ranges of consecutive days of at most max_days, one retrieval each."""
+    ranges: list[tuple[date, date]] = []
+    for day in days:
+        if ranges and day - ranges[-1][1] == timedelta(days=1) and (day - ranges[-1][0]).days < max_days:
+            ranges[-1] = (ranges[-1][0], day)
+        else:
+            ranges.append((day, day))
+    return ranges
+
+
+def backfill_history(today: date) -> int:
+    """Retrieves the day-ahead prices of the days since the first charge that are not stored yet, so that every
+    charge can be compared with the market price of its time. Returns how many periods were added.
+
+    Energy-Charts limits how often it can be called, so the ranges are retrieved with a pause in between, and a
+    refusal for asking too often is waited out. A range that fails is logged and skipped; the next backfill tries it
+    again."""
+    with SessionLocal() as db:
+        first_day = first_charge_day(db)
+        missing = days_without_prices(db, first_day, today) if first_day and first_day <= today else []
+    added = 0
+    for index, (first, last) in enumerate(day_ranges(missing)):
+        if index:
+            sleep(BACKFILL_PAUSE_SECONDS)
+        try:
+            added += retrieve_patiently(first, last)
+        except requests.HTTPError as error:
+            if error.response is not None and error.response.status_code == 404:
+                # Energy-Charts answers 404 for days it has no prices of (a gap in what the market published).
+                logger.warning(f"Day-ahead prices {first} to {last} are not published")
+            else:
+                logger.exception(f"Day-ahead prices {first} to {last} could not be retrieved")
+        except Exception:
+            logger.exception(f"Day-ahead prices {first} to {last} could not be retrieved")
+    return added
+
+
+def retrieve_patiently(first_day: date, last_day: date) -> int:
+    """Like retrieve, but waits and tries again when Energy-Charts says that it is asked too often."""
+    for attempt in range(RATE_LIMIT_RETRIES + 1):
+        try:
+            return retrieve(first_day, last_day)
+        except requests.HTTPError as error:
+            if error.response is None or error.response.status_code != 429 or attempt == RATE_LIMIT_RETRIES:
+                raise
+            wait = RATE_LIMIT_WAIT_SECONDS * (attempt + 1)
+            logger.warning(f"Energy-Charts is asked too often, trying again in {wait} seconds")
+            sleep(wait)
+    raise AssertionError("unreachable")
+
+
 def retrieve_missing_prices(now: datetime) -> None:
     """Fetches what is missing: today's prices if they were never stored (the service was down when they were
     published), and tomorrow's once they are published."""
@@ -138,12 +237,23 @@ def next_check_at(now: datetime, tomorrow_complete: bool) -> datetime:
 
 
 async def run_daily_retrieval() -> None:
-    """Runs for as long as the cloud API runs. Errors are logged; the next attempt comes as planned."""
+    """Runs for as long as the cloud API runs. Errors are logged; the next attempt comes as planned.
+
+    Once a day (and at startup) the prices of the days since the first charge that were never stored are retrieved."""
+    backfilled_on = None
     while True:
         try:
             await asyncio.to_thread(retrieve_missing_prices, datetime.now(LOCAL_TIMEZONE))
         except Exception:
             logger.exception("Day-ahead price retrieval failed")
+
+        today = datetime.now(LOCAL_TIMEZONE).date()
+        if backfilled_on != today:
+            try:
+                await asyncio.to_thread(backfill_history, today)
+            except Exception:
+                logger.exception("Day-ahead price backfill failed")
+            backfilled_on = today
 
         now = datetime.now(LOCAL_TIMEZONE)
         try:

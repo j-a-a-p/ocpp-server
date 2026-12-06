@@ -5,6 +5,7 @@ import Activate from "./Activate";
 import Login from "./Login";
 import Home from "./Home";
 import Settings from "./Settings";
+import Analysis from "./Analysis";
 
 function App() {
   return (
@@ -19,6 +20,11 @@ function App() {
           <Route path="/settings" element={
             <ProtectedRoute>
               <Settings />
+            </ProtectedRoute>
+          } />
+          <Route path="/analysis" element={
+            <ProtectedRoute>
+              <Analysis />
             </ProtectedRoute>
           } />
           <Route path="/activate" element={<Activate />} />

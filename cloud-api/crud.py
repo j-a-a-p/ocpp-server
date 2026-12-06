@@ -381,28 +381,33 @@ class PriceLookup:
         return self.tariff_rate_at(local)
 
 
-def _priced_steps(power_logs, prices: PriceLookup):
-    """(log, kWh rate, cost of the energy since the previous log) for each log, in time order.
+def energy_steps(power_logs):
+    """(log, local time, kWh since the previous log) for each log of one charge, in time order.
 
-    A log only needs .created and .energy_kwh, so plain query rows work too."""
+    The first log counts in full, the others only the increase since the previous one. The charger's counter drops
+    now and then (see migration V11); such a step is 0 kWh. A log only needs .created and .energy_kwh, so plain
+    query rows work too."""
     import logging
 
     logger = logging.getLogger(__name__)
     previous = None
     for log in sorted(power_logs, key=lambda x: x.created):
-        local = to_local(log.created)
-        # Which of the two prices applies depends on the time of day, so it is chosen per power log.
-        kwh_rate = prices.rate_at(local)
-
-        # The first log counts in full, the others only the increase since the previous one.
         delta_energy = log.energy_kwh if previous is None else log.energy_kwh - previous
         if delta_energy < 0:
-            # The charger's counter drops now and then (see migration V11); such a step costs nothing.
             logger.debug(f"Negative energy increase in power log {getattr(log, 'id', None)}: delta_energy={delta_energy:.4f} kWh, current_energy={log.energy_kwh:.4f} kWh, previous_energy={previous:.4f} kWh")
-            delta_cost = 0.0
-        else:
-            delta_cost = float(delta_energy * kwh_rate) if delta_energy and kwh_rate else 0.0
+            delta_energy = 0.0
         previous = log.energy_kwh
+        yield log, to_local(log.created), delta_energy
+
+
+def _priced_steps(power_logs, prices: PriceLookup):
+    """(log, kWh rate, cost of the energy since the previous log) for each log, in time order.
+
+    A log only needs .created and .energy_kwh, so plain query rows work too."""
+    for log, local, delta_energy in energy_steps(power_logs):
+        # Which of the two prices applies depends on the time of day, so it is chosen per power log.
+        kwh_rate = prices.rate_at(local)
+        delta_cost = float(delta_energy * kwh_rate) if delta_energy and kwh_rate else 0.0
         yield log, kwh_rate, delta_cost
 
 

@@ -1,5 +1,5 @@
-import { Button, Flex, Typography } from "antd";
-import { SettingOutlined } from "@ant-design/icons";
+import { Button, Flex, Grid, Typography } from "antd";
+import { LineChartOutlined, SettingOutlined } from "@ant-design/icons";
 import { useNavigate } from "react-router-dom";
 import BrandMark from "./BrandMark";
 import ThemeToggle from "./ThemeToggle";
@@ -9,6 +9,8 @@ const { Text } = Typography;
 
 const AppHeader: React.FC = () => {
   const navigate = useNavigate();
+  // Next to the icon the menu items have a name, when there is room for it.
+  const screens = Grid.useBreakpoint();
 
   return (
     <header className="app-header">
@@ -22,6 +24,9 @@ const AppHeader: React.FC = () => {
             Resident portal
           </Text>
         </Flex>
+        <Button type="text" icon={<LineChartOutlined />} aria-label="Analysis" onClick={() => navigate("/analysis")}>
+          {screens.sm ? "Analysis" : null}
+        </Button>
         <Button type="text" icon={<SettingOutlined />} aria-label="Settings" onClick={() => navigate("/settings")} />
         <ThemeToggle />
         <LogoutButton />

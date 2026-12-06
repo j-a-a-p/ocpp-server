@@ -406,3 +406,35 @@ class DayAheadPricesResponse(BaseModel):
     feasible: Optional[bool] = None  # the planned energy reaches the target before the deadline
     max_power_kw: Optional[float] = None
     periods: List[DayAheadPeriodResponse]
+
+class StrategyCostMonth(BaseModel):
+    year: int
+    month: int  # 1 is January, Dutch local time
+    month_name: str
+    energy_kwh: float
+    normaal_dal_cost: float  # what the energy costs with the normaal and dal tariffs, including energy tax and VAT
+    day_ahead_cost: float  # what it costs with the day-ahead market price plus markup, energy tax and VAT
+    billed_cost: float  # what the charge reports show: each day by the strategy that was in force then
+    billed_strategy: Optional[str] = None  # "normaal_dal", "day_ahead_15min" or "mixed"; null without energy
+    day_ahead_coverage: float  # 0 to 1: the share of the energy with a stored market price (the rest is priced with the tariff)
+
+class StrategyCostsResponse(BaseModel):
+    current_strategy: str  # in force today: "normaal_dal" or "day_ahead_15min"
+    charges_from: Optional[date] = None  # the day of the first charge
+    day_ahead_prices_from: Optional[date] = None  # the first and the last day with a stored market price
+    day_ahead_prices_until: Optional[date] = None
+    months: List[StrategyCostMonth]  # the past twelve months, oldest first, from the first month with energy until this month
+
+class UsageMonth(BaseModel):
+    year: int
+    month: int
+    month_name: str
+    total_kwh: float  # all charges at the chargers, of every resident
+    my_kwh: float  # the charges with the cards of the signed-in resident
+    my_cost: float  # the cost of those, as billed
+    my_normaal_dal_cost: float  # what those would cost with the normaal and dal tariffs
+    my_day_ahead_cost: float  # and with the day-ahead market price plus markup, energy tax and VAT
+
+class UsageResponse(BaseModel):
+    current_strategy: str  # in force today: "normaal_dal" or "day_ahead_15min"
+    months: List[UsageMonth]  # the past twelve months, oldest first, from the first month with energy until this month

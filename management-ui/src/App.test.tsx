@@ -21,6 +21,7 @@ const stack = (validate: Response) =>
     "GET /day-ahead-prices/next-24h": json({ price_type: "normaal_dal", window_start: "2026-11-22T12:00:00", window_end: "2026-11-23T12:00:00", deadline: null, prices_until: null, target_kwh: 0, planned_kwh: null, feasible: null, max_power_kw: null, periods: [] }),
     "GET /energy-price": json({ price_type: "normaal_dal", energy_target_kwh: 0, deadline_time: "07:00", markup_eur_kwh: 0, energy_tax_eur_kwh: 0, vat_percent: 21, updated_at: "2026-11-01T08:00:00", max_power_kw: null }),
     "GET /power-logs/analytics": json({ current_year_summary: {}, monthly_data: [], hourly_by_year: [] }),
+    "GET /analysis/strategy-costs": json({ current_strategy: "normaal_dal", charges_from: null, day_ahead_prices_from: null, day_ahead_prices_until: null, months: [] }),
     "GET /stations/": json({ generated_at: "2026-11-22T12:00:00Z", window_start: "2026-11-21T12:00:00Z", window_hours: 24, online_count: 0, stations: [] }),
     "GET /auth/sessions": json([]),
   });
@@ -77,7 +78,7 @@ describe("management App", () => {
 
     await waitFor(() => expect(pageTitle()).toBe("Dashboard"));
     const labels = within(sidebar()).getAllByRole("menuitem").map((item) => item.textContent);
-    expect(labels).toEqual(["Dashboard", "Residents", "Households", "Locations", "Charges", "Power logs", "Stations", "Profiles", "Settings"]);
+    expect(labels).toEqual(["Dashboard", "Residents", "Households", "Locations", "Charges", "Power logs", "Analysis", "Stations", "Profiles", "Settings"]);
   });
 
   it("opens the page of a menu item and loads its data", async () => {
@@ -102,6 +103,18 @@ describe("management App", () => {
     expect(await screen.findByText("0 households")).toBeInTheDocument();
     expect(pageTitle()).toBe("Households");
     expect(window.location.pathname).toBe("/management-ui/households");
+  });
+
+  it("opens the analysis page from the menu", async () => {
+    stack(json({}));
+    open("/");
+    await waitFor(() => expect(pageTitle()).toBe("Dashboard"));
+
+    await userEvent.click(within(sidebar()).getByRole("menuitem", { name: /analysis/i }));
+
+    expect(await screen.findByText("No charges to analyse yet")).toBeInTheDocument();
+    expect(pageTitle()).toBe("Price strategy analysis");
+    expect(window.location.pathname).toBe("/management-ui/analysis");
   });
 
   it("opens the stations page from the menu", async () => {

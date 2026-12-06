@@ -11,6 +11,7 @@ const Households = lazy(() => import("./Households"));
 const Locations = lazy(() => import("./Locations"));
 const Charges = lazy(() => import("./Charges"));
 const PowerLogs = lazy(() => import("./PowerLogs"));
+const Analysis = lazy(() => import("./Analysis"));
 const Stations = lazy(() => import("./Stations"));
 const Profiles = lazy(() => import("./Profiles"));
 const Settings = lazy(() => import("./Settings"));
@@ -31,6 +32,7 @@ function App() {
             <Route path="locations" element={<Locations />} />
             <Route path="charges" element={<Charges />} />
             <Route path="power-logs" element={<PowerLogs />} />
+            <Route path="analysis" element={<Analysis />} />
             <Route path="stations" element={<Stations />} />
             <Route path="profiles" element={<Profiles />} />
             <Route path="settings" element={<Settings />} />

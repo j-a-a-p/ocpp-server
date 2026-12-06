@@ -38,6 +38,15 @@ which day each one is in use. The strategy in force on a day (Dutch date) is the
 
 **Usage costs follow the schedule.** Every cost (charge reports of management and residents) prices each measurement with the strategy of its day (Dutch time, the day starts at 00:00 local time): the normaal or dal tariff, or the market price of the 15 minute period with the margin, energy tax and VAT that applied when the period started. A day-ahead period without a stored market price is priced with the tariff.
 
+## Analysis
+
+The month by month analysis of the charged energy, from the real measurements (power logs). A measurement counts for the increase of the meter since the previous one of the same charge and belongs to the month (Dutch time) of the measurement. Only the past twelve months count, the current month included: months run from the first month with energy in that period until the current month, oldest first; a month without charges has zeros.
+
+- `GET /analysis/strategy-costs` (manager only) prices the same energy of each month with each pricing strategy. `current_strategy` is the strategy in force today (`normaal_dal` or `day_ahead_15min`); `charges_from` is the day of the first charge; `day_ahead_prices_from` and `day_ahead_prices_until` are the first and last day with a stored market price. Each of `months` has `year`, `month`, `month_name`, `energy_kwh`, `normaal_dal_cost` (the normaal and dal tariffs), `day_ahead_cost` (the market price of the 15 minute period plus markup, energy tax and VAT of the energy price settings of that period), `billed_cost` (what the charge reports show: each day by the strategy in force then), `billed_strategy` (`normaal_dal`, `day_ahead_15min`, `mixed` when switched during the month, or `null` without energy) and `day_ahead_coverage` (0 to 1: the share of the energy that has a stored market price; the rest is priced with the tariff, so the cost of a month with less than 1 is less reliable). All costs include energy tax and VAT.
+- `GET /analysis/usage` (any signed-in account) gives `current_strategy` and `months`; each month has `total_kwh` (all charges at the chargers, of every resident together), `my_kwh` and `my_cost` (the charges with the signed-in resident's own cards, priced as billed), `my_normaal_dal_cost` and `my_day_ahead_cost` (the same charges priced with each strategy). Nothing else about other residents is given.
+
+The history of the day-ahead prices is retrieved in the background: at startup and once a day the days since the first charge without (complete) prices are fetched from Energy-Charts, 31 days per request with a pause in between and a wait when Energy-Charts says it is asked too often.
+
 ## Charging now
 
 - `GET /charging-now` says whether the signed-in resident is charging (`charging`) and gives the price per kWh of the strategy in force today: `price_type` (`normaal_dal` or `day_ahead_15min`), `rate_eur_kwh` (null while the current day-ahead period is not stored) and `tariff` (`normaal` or `dal`, only for the normaal and dal strategy). A session counts as going on while a measurement, or the start, is less than two minutes old. Any signed-in account.
