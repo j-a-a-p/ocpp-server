@@ -11,6 +11,9 @@ vi.mock("@ant-design/charts", () => ({
       {data.filter((point) => point.energy > 0).map((point) => `${point.year} ${point.hour}=${point.energy}`).join(",")}
     </div>
   ),
+  Pie: ({ data }: { data: { profile: string; kwh: number }[] }) => (
+    <div data-testid="profile-pie">{data.map((slice) => `${slice.profile}=${slice.kwh}`).join(",")}</div>
+  ),
 }));
 
 const summary = (total_kwh: number, extra = {}) => ({
@@ -65,6 +68,33 @@ describe("PowerLogs", () => {
     expect(await screen.findByTestId("hourly-chart")).toHaveTextContent(
       "2025 22:00=4.5,2026 10:00=2,2026 11:00=4,2026 22:00=1"
     );
+  });
+
+  it("shows the kWh per charging profile as a pie, with the charges that did not record one", async () => {
+    mockFetch({
+      "GET /power-logs/analytics": json({
+        ...analytics,
+        current_year_kwh_by_profile: [
+          { profile: "standard", kwh: 4 },
+          { profile: "boost", kwh: 2 },
+          { profile: null, kwh: 1 },
+        ],
+      }),
+    });
+
+    renderWithProviders(<PowerLogs />);
+
+    expect(await screen.findByText("Energy per charging profile (2026)")).toBeInTheDocument();
+    expect(screen.getByTestId("profile-pie")).toHaveTextContent("standard=4,boost=2,Not recorded=1");
+  });
+
+  it("says when no energy was charged on a profile yet", async () => {
+    mockFetch({ "GET /power-logs/analytics": json({ ...analytics, current_year_kwh_by_profile: [] }) });
+
+    renderWithProviders(<PowerLogs />);
+
+    expect(await screen.findByText("No energy charged on a profile yet")).toBeInTheDocument();
+    expect(screen.queryByTestId("profile-pie")).not.toBeInTheDocument();
   });
 
   it("explains that there is no data yet", async () => {

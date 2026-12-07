@@ -43,3 +43,38 @@ describe("PowerLogsChart", () => {
     expect(statistic("Cost")).toHaveTextContent("€0.30");
   });
 });
+
+
+describe("PowerLogsChart profiles", () => {
+  const session = [log(0, 20, 1, 0.1), log(5, 20, 2, 0.1)];
+  const profile = (name: string, id: number, started_at: string) => ({ profile_id: id, name, started_at });
+
+  it("shows the starting profile", () => {
+    renderWithProviders(
+      <PowerLogsChart powerLogs={session} transactionId={1} profiles={[profile("standard", 1, "2026-11-22T08:00:00")]} />
+    );
+
+    expect(screen.getByText("Starting profile")).toBeInTheDocument();
+    expect(screen.getByText("standard")).toBeInTheDocument();
+    expect(screen.queryByText(/switched to/)).not.toBeInTheDocument();
+  });
+
+  it("shows when the resident switched to another profile", () => {
+    renderWithProviders(
+      <PowerLogsChart
+        powerLogs={session}
+        transactionId={1}
+        profiles={[profile("standard", 1, "2026-11-22T08:00:00"), profile("boost", 2, "2026-11-22T08:03:00")]}
+      />
+    );
+
+    expect(screen.getByText("standard")).toBeInTheDocument();
+    expect(screen.getByText(/switched to/)).toHaveTextContent(/switched to boost at \d{2}:\d{2}/);
+  });
+
+  it("shows no profile for a charge that did not record it", () => {
+    renderWithProviders(<PowerLogsChart powerLogs={session} transactionId={1} />);
+
+    expect(screen.queryByText("Starting profile")).not.toBeInTheDocument();
+  });
+});

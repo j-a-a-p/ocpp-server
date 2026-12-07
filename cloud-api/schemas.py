@@ -206,6 +206,10 @@ class PowerLogResponse(PowerLogBase):
     class Config:
         from_attributes = True
 
+class PowerLogWithProfileResponse(PowerLogResponse):
+    """A power log with the profile its charge started on (None when the charge did not record it)."""
+    starting_profile: Optional[str] = None
+
 class PowerLogPeriodSummary(BaseModel):
     total_records: int
     total_hours: float
@@ -222,8 +226,14 @@ class PowerLogHourlyYear(BaseModel):
     year: int
     hourly_kwh: List[float]  # 24 values: the energy charged in each hour of the day (local time)
 
+class PowerLogProfileEnergy(BaseModel):
+    profile: Optional[str] = None  # the name of the charging profile; None for charges that did not record one
+    kwh: float
+
 class PowerLogAnalyticsResponse(BaseModel):
     current_year_summary: PowerLogPeriodSummary
+    # The energy of the current year per charging profile the charges ran on, "not recorded" (None) last.
+    current_year_kwh_by_profile: List[PowerLogProfileEnergy] = []
     monthly_data: List[PowerLogMonthSummary]  # the last twelve months, newest first
     hourly_by_year: List[PowerLogHourlyYear]  # the last three years with logs, oldest first
 
@@ -252,12 +262,24 @@ class ChargeTransactionBase(BaseModel):
     station_id: str
     rfid: str
 
+class ChargeTransactionProfileResponse(BaseModel):
+    """A charging profile a charge ran on."""
+    profile_id: int
+    name: str
+    started_at: datetime  # UTC, when the profile was sent to the charger
+
+    class Config:
+        from_attributes = True
+
 class ChargeTransactionResponse(ChargeTransactionBase):
     id: int
     created: datetime
     final_energy_kwh: Optional[float] = None
     power_logs: List[PowerLogResponse] = []
     card_name: Optional[str] = None
+    # The profiles the charge ran on, the starting profile first. Empty for charges from before profiles were recorded.
+    profiles: List[ChargeTransactionProfileResponse] = []
+    starting_profile: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -298,30 +320,40 @@ class ChargingCostCreate(BaseModel):
     energy_tax_eur_kwh: float = 0  # the energy tax in the prices, per kWh excluding VAT
     vat_percent: float = 21
 
-class ChargingProfileBase(BaseModel):
-    name: str
-    profile_type: str
-    status: str
-    max_current: Optional[float] = None
-
-class ChargingProfileResponse(ChargingProfileBase):
-    id: int
-    created_at: datetime
-    updated_at: datetime
+class ChargingProfilePeriodResponse(BaseModel):
+    """One slice of a daily power schedule. The limit holds from start_minute until the next slice."""
+    start_minute: int
+    limit_kw: float
 
     class Config:
         from_attributes = True
 
-class ChargingProfileCreate(BaseModel):
+class ChargingProfileResponse(BaseModel):
+    """A factory provided charging profile, as the management portal shows it. Profiles cannot be changed."""
+    id: int
     name: str
     profile_type: str
-    max_current: Optional[float] = None
+    status: str
+    is_default: bool = False
+    # What the profile does, in a sentence.
+    summary: str
+    # Why residents cannot choose the profile right now. None when they can.
+    unavailable_reason: Optional[str] = None
+    periods: List[ChargingProfilePeriodResponse] = Field(default_factory=list)
 
-class ChargingProfileUpdate(BaseModel):
-    name: Optional[str] = None
-    profile_type: Optional[str] = None
-    status: Optional[str] = None
-    max_current: Optional[float] = None
+class MyChargingProfileChoice(BaseModel):
+    """A profile a resident can charge with."""
+    id: int
+    name: str
+    summary: str
+
+class MyChargingProfileResponse(BaseModel):
+    """The profiles a resident can pick, and the one that applies now."""
+    selected_id: int
+    profiles: List[MyChargingProfileChoice]
+
+class MyChargingProfileUpdate(BaseModel):
+    profile_id: int
 
 def _check_deadline_time(value: str) -> str:
     try:
@@ -358,10 +390,27 @@ class ChargingNowResponse(BaseModel):
     tariff: Optional[Literal["normaal", "dal"]] = None  # set for the normaal and dal strategy: which tariff applies now
 
 class SettingsUpdate(BaseModel):
-    """The general settings."""
-    petrol_price_eur_liter: float = Field(gt=0)
+    """A change of the general settings. Only the fields that are sent are changed.
 
-class SettingsResponse(SettingsUpdate):
+    The location is two fields that go together: both a number, or both null to remove the location."""
+    petrol_price_eur_liter: Optional[float] = Field(default=None, gt=0)
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
+    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
+
+    @model_validator(mode="after")
+    def settings_are_complete(self):
+        sent = self.model_fields_set
+        if "petrol_price_eur_liter" in sent and self.petrol_price_eur_liter is None:
+            raise ValueError("The petrol price cannot be empty")
+        if ("latitude" in sent or "longitude" in sent) and (self.latitude is None) != (self.longitude is None):
+            raise ValueError("The location needs a latitude and a longitude")
+        return self
+
+class SettingsResponse(BaseModel):
+    petrol_price_eur_liter: float
+    # Where the chargers are. None until management sets the location. The sunshine profile needs it.
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
     updated_at: datetime
 
 class PricingStrategyUpdate(BaseModel):

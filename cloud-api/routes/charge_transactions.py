@@ -3,13 +3,16 @@ from fastapi import APIRouter, HTTPException, Security, Depends
 from sqlalchemy.orm import Session, selectinload
 from typing import List
 from schemas import ChargeTransactionResponse, LocationInfo
-from models import ChargeTransaction, Card, Household, PowerLog, Resident
+from models import ChargeTransaction, ChargeTransactionProfile, Card, Household, PowerLog, Resident
 from dependencies import get_db_dependency, get_authenticated_active_resident, require_manager
 from security import verify_api_key
 
 from crud import PriceLookup, calculate_power_log_costs, total_power_log_cost
 
 router = APIRouter(prefix="/charge-transactions", tags=["charge-transactions"])
+
+# The profiles a charge ran on, with their names, loaded in two queries for all charges together.
+PROFILES = selectinload(ChargeTransaction.profiles).joinedload(ChargeTransactionProfile.profile)
 
 
 def _add_costs(db: Session, transactions: list) -> None:
@@ -32,7 +35,7 @@ def get_all_transactions(
     """
     transactions = (
         db.query(ChargeTransaction)
-        .options(selectinload(ChargeTransaction.power_logs))
+        .options(selectinload(ChargeTransaction.power_logs), PROFILES)
         .order_by(ChargeTransaction.id)
         .offset(skip)
         .limit(limit)
@@ -70,7 +73,7 @@ def get_transactions_by_resident(
     transactions = (
         db.query(ChargeTransaction)
         .filter(ChargeTransaction.rfid.in_(rfid_list))
-        .options(selectinload(ChargeTransaction.power_logs))
+        .options(selectinload(ChargeTransaction.power_logs), PROFILES)
         .order_by(ChargeTransaction.id)
         .offset(skip)
         .limit(limit)
@@ -103,7 +106,7 @@ def get_my_transactions(
     transactions = (
         db.query(ChargeTransaction)
         .filter(ChargeTransaction.rfid.in_(list(card_names)))
-        .options(selectinload(ChargeTransaction.power_logs))
+        .options(selectinload(ChargeTransaction.power_logs), PROFILES)
         .order_by(ChargeTransaction.id.desc())
         .offset(skip)
         .limit(limit)

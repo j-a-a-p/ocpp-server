@@ -37,8 +37,8 @@ body {
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 64px;
-  padding: 0 16px;
+  min-height: 64px;
+  padding: 8px 16px;
   background: var(--header-bg);
   border-bottom: 1px solid var(--header-border);
   backdrop-filter: saturate(180%) blur(12px);
@@ -51,6 +51,17 @@ body {
   width: 100%;
   max-width: 1120px;
   margin: 0 auto;
+}
+
+.profile-switcher {
+  flex: none;
+}
+
+/* The name is also the selected button. Hide the extra copy when the header is narrow. */
+@media (max-width: 720px) {
+  .profile-current {
+    display: none;
+  }
 }
 
 .page-container {

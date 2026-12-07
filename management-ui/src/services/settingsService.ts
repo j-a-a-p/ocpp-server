@@ -4,10 +4,14 @@ import { API_BASE_URL } from '../config';
 export interface Settings {
   /** What a liter of petrol costs. The resident portal compares the charging costs with it. */
   petrol_price_eur_liter: number;
+  /** Where the chargers are, null until it is set. The sunshine charging profile needs it. */
+  latitude: number | null;
+  longitude: number | null;
   updated_at: string;
 }
 
-export type SettingsUpdate = Omit<Settings, 'updated_at'>;
+/** Only the settings that are sent are changed. The location is both numbers or both null. */
+export type SettingsUpdate = Partial<Omit<Settings, 'updated_at'>>;
 
 export const getSettings = async (): Promise<Settings> => {
   const response = await fetch(`${API_BASE_URL}/settings/`, {

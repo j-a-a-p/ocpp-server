@@ -32,6 +32,8 @@ class Resident(Base):
     # Comma separated role names, written by the cloud API. Only accounts with the "resident" role may charge.
     roles = Column(String, nullable=False, default="", server_default="")
     household_id = Column(Integer, ForeignKey("households.id"), nullable=True)
+    # The profile the resident picked. NULL means the default profile. The cloud API writes it.
+    charging_profile_id = Column(Integer, ForeignKey("charging_profiles.id", ondelete="SET NULL"), nullable=True)
 
     household = relationship("Household", back_populates="members")
     cards = relationship("Card", back_populates="resident")
@@ -65,6 +67,16 @@ class ChargeTransaction(Base):
     card = relationship("Card", back_populates="charge_transactions")
     power_logs = relationship("PowerLog", back_populates="charge_transaction")
 
+class ChargeTransactionProfile(Base):
+    """A charging profile that a charge ran on: the controller adds a row when it sends the profile to the charger.
+    The first row of a charge is the starting profile."""
+    __tablename__ = "charge_transaction_profiles"
+
+    id = Column(Integer, primary_key=True)
+    charge_transaction_id = Column(Integer, ForeignKey("charge_transactions.id", ondelete="CASCADE"), nullable=False)
+    charging_profile_id = Column(Integer, ForeignKey("charging_profiles.id", ondelete="RESTRICT"), nullable=False)
+    started_at = Column(DateTime, nullable=False, server_default=func.now())
+
 class PowerLog(Base):
     __tablename__ = "power_logs"
 
@@ -93,6 +105,50 @@ class StationConnection(Base):
     connected_at = Column(DateTime, nullable=False, server_default=func.now())
     last_seen_at = Column(DateTime, nullable=False, server_default=func.now())
     disconnected_at = Column(DateTime, nullable=True)
+
+class ProfileStatus(enum.Enum):
+    DRAFT = "Draft"
+    ACTIVE = "Active"
+    INACTIVE = "Inactive"
+
+class ProfileType(enum.Enum):
+    MAX_CURRENT = "max_current"
+    POWER_SCHEDULE = "power_schedule"
+    SUNSHINE = "sunshine"
+
+class SunshineHour(Base):
+    """How strong the sun is in one hour, in W/m². Written by the cloud API."""
+    __tablename__ = "sunshine_hours"
+
+    id = Column(Integer, primary_key=True)
+    starts_at = Column(DateTime, nullable=False, unique=True)  # UTC start of the hour
+    irradiance_w_m2 = Column(Float, nullable=False)
+
+class ChargingProfilePeriod(Base):
+    """One slice of a daily power schedule: the limit holds from start_minute until the next slice."""
+    __tablename__ = "charging_profile_periods"
+
+    id = Column(Integer, primary_key=True)
+    profile_id = Column(Integer, ForeignKey("charging_profiles.id", ondelete="CASCADE"), nullable=False)
+    start_minute = Column(Integer, nullable=False)
+    limit_kw = Column(Float, nullable=False)
+
+    profile = relationship("ChargingProfile", back_populates="periods")
+
+class ChargingProfile(Base):
+    """A charging profile. The station controller reads the daily power schedule when a charge starts."""
+    __tablename__ = "charging_profiles"
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String, nullable=False)
+    profile_type = Column(Enum(ProfileType), nullable=False)
+    status = Column(Enum(ProfileStatus))
+    is_default = Column(Boolean, nullable=False, default=False)
+    periods = relationship(
+        "ChargingProfilePeriod",
+        back_populates="profile",
+        order_by=ChargingProfilePeriod.start_minute,
+    )
 
 class StationMaxPower(Base):
     """The maximum charging power of a station in kW. Written when the station connects."""

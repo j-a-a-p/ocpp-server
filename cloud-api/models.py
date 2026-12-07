@@ -5,6 +5,7 @@ from database import Base
 from pricing import net_price_eur_kwh, vat_eur_kwh
 from tariff import local_today
 from datetime import datetime, date
+from typing import Optional
 import enum
 import re
 
@@ -33,12 +34,33 @@ def format_roles(roles) -> str:
 
 
 class ProfileType(enum.Enum):
+    # Legacy: profiles that management could create before the profiles became factory provided. Not used.
     MAX_CURRENT = "max_current"
+    # A daily schedule of power limits in kW. See charging_profile_periods.
+    POWER_SCHEDULE = "power_schedule"
+    # Charges in the hours that the sun shines, at the full power of its one period. See sunshine_hours.
+    SUNSHINE = "sunshine"
+
+# The types that residents can choose and that the portals show.
+FACTORY_PROFILE_TYPES = (ProfileType.POWER_SCHEDULE, ProfileType.SUNSHINE)
 
 class ProfileStatus(enum.Enum):
     DRAFT = "Draft"
     ACTIVE = "Active"
     INACTIVE = "Inactive"
+
+class ChargingProfilePeriod(Base):
+    """One slice of a daily power schedule: the limit holds from start_minute until the next slice."""
+    __tablename__ = "charging_profile_periods"
+
+    id = Column(Integer, primary_key=True)
+    profile_id = Column(Integer, ForeignKey("charging_profiles.id", ondelete="CASCADE"), nullable=False)
+    # Minutes after local midnight, 0 up to but not including 1440.
+    start_minute = Column(Integer, nullable=False)
+    # Charging power in kW. 0 means the car is not charged.
+    limit_kw = Column(Float, nullable=False)
+
+    profile = relationship("ChargingProfile", back_populates="periods")
 
 class ChargingProfile(Base):
     __tablename__ = "charging_profiles"
@@ -48,8 +70,17 @@ class ChargingProfile(Base):
     profile_type = Column(Enum(ProfileType), nullable=False)
     status = Column(Enum(ProfileStatus), default=ProfileStatus.DRAFT)
     max_current = Column(Float, nullable=True)  # For max_current profile type
+    # The profile a resident uses until they choose another one. At most one row has this set.
+    is_default = Column(Boolean, nullable=False, default=False, server_default="0")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    periods = relationship(
+        "ChargingProfilePeriod",
+        back_populates="profile",
+        cascade="all, delete-orphan",
+        order_by=ChargingProfilePeriod.start_minute,
+    )
 
 class Location(Base):
     """A fixed place where a household lives, maintained by management.
@@ -159,6 +190,8 @@ class Resident(Base):
     household_id = Column(Integer, ForeignKey("households.id"), nullable=True)
     # True for the first resident of a household: receives invoices and updates, can invite household members.
     is_main_member = Column(Boolean, nullable=False, default=False, server_default="0")
+    # The charging profile this resident picked. NULL means the default profile (standard).
+    charging_profile_id = Column(Integer, ForeignKey("charging_profiles.id", ondelete="SET NULL"), nullable=True)
 
     household = relationship("Household", back_populates="members")
     cards = relationship("Card", back_populates="resident")
@@ -276,6 +309,39 @@ class ChargeTransaction(Base):
 
     card = relationship("Card", back_populates="charge_transactions")
     power_logs = relationship("PowerLog", back_populates="charge_transaction")
+    # The profiles the charge ran on, the starting profile first.
+    profiles = relationship(
+        "ChargeTransactionProfile",
+        back_populates="charge_transaction",
+        order_by="ChargeTransactionProfile.id",
+    )
+
+    @property
+    def starting_profile(self) -> Optional[str]:
+        """The name of the profile the charge started on, None for a charge that did not record it."""
+        return self.profiles[0].name if self.profiles else None
+
+class ChargeTransactionProfile(Base):
+    """A charging profile that a charge ran on. Written by the station controller when it sends the profile to the
+    charger: at the start, and again when the resident switches profile. The first row of a charge is the starting
+    profile."""
+    __tablename__ = "charge_transaction_profiles"
+
+    id = Column(Integer, primary_key=True)
+    charge_transaction_id = Column(Integer, ForeignKey("charge_transactions.id", ondelete="CASCADE"), nullable=False)
+    charging_profile_id = Column(Integer, ForeignKey("charging_profiles.id", ondelete="RESTRICT"), nullable=False)
+    started_at = Column(DateTime, nullable=False, server_default=func.now())
+
+    charge_transaction = relationship("ChargeTransaction", back_populates="profiles")
+    profile = relationship("ChargingProfile")
+
+    @property
+    def profile_id(self) -> int:
+        return self.charging_profile_id
+
+    @property
+    def name(self) -> str:
+        return self.profile.name
 
 class PowerLog(Base):
     __tablename__ = "power_logs"
@@ -425,12 +491,30 @@ class PricingStrategySchedule(Base):
 
 class Settings(Base):
     """The general settings, one row (id 1). petrol_price_eur_liter is what a liter of petrol costs: the resident
-    portal compares what a resident paid for charging with what the same energy would cost in a petrol car."""
+    portal compares what a resident paid for charging with what the same energy would cost in a petrol car.
+
+    latitude and longitude are where the chargers are, in degrees. They tell where to look up the sunshine for the
+    sunshine charging profile. Both are empty until management sets the location."""
     __tablename__ = "settings"
 
     id = Column(Integer, primary_key=True)
     petrol_price_eur_liter = Column(Float, nullable=False, default=2.0, server_default="2.0")
+    latitude = Column(Float, nullable=True)
+    longitude = Column(Float, nullable=True)
     updated_at = Column(DateTime, nullable=False, server_default=func.now())
+
+
+class SunshineHour(Base):
+    """How strong the sun is (or is forecast to be) in one hour at the location of the settings.
+
+    starts_at is the UTC start of the hour. irradiance_w_m2 is the average shortwave radiation of that hour.
+    The whole table is replaced with every retrieval, see sunshine.py."""
+    __tablename__ = "sunshine_hours"
+
+    id = Column(Integer, primary_key=True)
+    starts_at = Column(DateTime, nullable=False, unique=True)
+    irradiance_w_m2 = Column(Float, nullable=False)
+    fetched_at = Column(DateTime, nullable=False, server_default=func.now())
 
 
 class StationMaxPower(Base):

@@ -25,6 +25,14 @@ const myCards = [
 
 const refused = { id: 9, rfid: "DEADBEEF", station_id: "CP1", created: "2026-11-22T08:00:00" };
 
+const chargingProfiles = {
+  selected_id: 1,
+  profiles: [
+    { id: 1, name: "standard", summary: "11 kW, no charging between 16:00 and 22:00" },
+    { id: 2, name: "boost", summary: "22 kW" },
+  ],
+};
+
 const stack = (extra: Parameters<typeof mockFetch>[0] = {}) =>
   mockFetch({
     "GET /charge-transactions/my-transactions": json(charges),
@@ -32,6 +40,7 @@ const stack = (extra: Parameters<typeof mockFetch>[0] = {}) =>
     "GET /cards/refused": json({ detail: "No refused cards found" }, 404),
     "GET /settings/": json({ petrol_price_eur_liter: 2, updated_at: "2026-12-06T10:00:00" }),
     "GET /charging-now": json({ charging: false, price_type: "normaal_dal", rate_eur_kwh: 0.3, tariff: "dal" }),
+    "GET /charging-profiles/mine": json(chargingProfiles),
     ...extra,
   });
 
@@ -71,6 +80,28 @@ describe("Home (the resident portal)", () => {
     expect(screen.queryByText("Total energy")).not.toBeInTheDocument();
     expect(screen.queryByText("Total cost")).not.toBeInTheDocument();
     expect(screen.getByText("Resident portal")).toBeInTheDocument();
+  });
+
+  it("shows the charging profile and lets the resident pick another", async () => {
+    const fetchMock = stack({
+      "PUT /charging-profiles/mine": json({ ...chargingProfiles, selected_id: 2 }),
+    });
+
+    renderWithProviders(<Home />);
+
+    expect(await screen.findByRole("group", { name: "Charging profile, currently Standard" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Standard" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Standard" })).toHaveAttribute("title", "11 kW, no charging between 16:00 and 22:00");
+    expect(screen.getByRole("button", { name: "Boost" })).toHaveAttribute("aria-pressed", "false");
+
+    await userEvent.click(screen.getByRole("button", { name: "Boost" }));
+
+    expect(await screen.findByRole("group", { name: "Charging profile, currently Boost" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Boost" })).toHaveAttribute("aria-pressed", "true");
+    const saved = requests(fetchMock).find((request) => request.startsWith("PUT"));
+    expect(saved).toEqual(expect.stringMatching(/\/charging-profiles\/mine$/));
+    const body = fetchMock.mock.calls.find(([, init]) => (init?.method ?? "GET").toUpperCase() === "PUT")?.[1]?.body;
+    expect(JSON.parse(String(body))).toEqual({ profile_id: 2 });
   });
 
   describe("welcome", () => {

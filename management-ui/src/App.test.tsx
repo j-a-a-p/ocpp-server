@@ -16,7 +16,6 @@ const stack = (validate: Response) =>
     "GET /households/": json([]),
     "GET /charging-costs/active": json({ detail: "No active charging cost found" }, 404),
     "GET /charging-costs/": json([{ id: 1, price_type: "normaal", total_price_eur_kwh: 0.31, energy_tax_eur_kwh: 0, vat_percent: 21, vat_eur_kwh: 0.0538, net_price_eur_kwh: 0.2562, end_date: null, created: "2026-11-01T08:00:00" }]),
-    "GET /charging-profiles/types/available": json({ profile_types: [] }),
     "GET /charging-profiles/": json([]),
     "GET /day-ahead-prices/next-24h": json({ price_type: "normaal_dal", window_start: "2026-11-22T12:00:00", window_end: "2026-11-23T12:00:00", deadline: null, prices_until: null, target_kwh: 0, planned_kwh: null, feasible: null, max_power_kw: null, periods: [] }),
     "GET /energy-price": json({ price_type: "normaal_dal", energy_target_kwh: 0, deadline_time: "07:00", markup_eur_kwh: 0, energy_tax_eur_kwh: 0, vat_percent: 21, updated_at: "2026-11-01T08:00:00", max_power_kw: null }),

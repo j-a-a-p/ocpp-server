@@ -5,7 +5,7 @@ import PetrolPriceCard from "./components/PetrolPriceCard";
 import { json, mockFetch } from "./test/mockFetch";
 import { renderWithProviders } from "./test/render";
 
-const settings = { petrol_price_eur_liter: 2, updated_at: "2026-11-01T08:00:00" };
+const settings = { petrol_price_eur_liter: 2, latitude: null, longitude: null, updated_at: "2026-11-01T08:00:00" };
 
 beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});

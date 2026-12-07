@@ -18,8 +18,9 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 # main.py runs `flyway migrate` when it is imported. The tests build their own databases.
-# The daily retrieval of the day-ahead prices must not reach the internet from the tests.
+# The daily retrieval of the day-ahead prices and of the sunshine must not reach the internet from the tests.
 os.environ["DAY_AHEAD_RETRIEVAL"] = "0"
+os.environ["SUNSHINE_RETRIEVAL"] = "0"
 with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "", "")):
     from main import app
 
@@ -27,8 +28,8 @@ import constants
 import dependencies
 import invite
 from models import (
-    Card, ChargeTransaction, Household, Location, PowerLog, Price, PricingStrategySchedule, RefusedCard, Resident,
-    ResidentStatus, parse_roles,
+    Card, ChargeTransaction, ChargeTransactionProfile, ChargingProfile, Household, Location, PowerLog, Price,
+    PricingStrategySchedule, RefusedCard, Resident, ResidentStatus, parse_roles,
 )
 from tariff import local_today
 
@@ -111,6 +112,25 @@ def configured_api_key(monkeypatch):
 @pytest.fixture
 def api_key_headers():
     return {"X-API-Key": API_KEY}
+
+
+@pytest.fixture
+def sunshine_fetches(session_factory, monkeypatch):
+    """Open-Meteo is never reached: the forecast is a fake, and the retrieval uses the test database.
+
+    The list holds the (latitude, longitude) of every forecast that was asked for. Every forecast is two hours:
+    900 W/m², then no sun."""
+    import sunshine
+
+    monkeypatch.setattr(sunshine, "SessionLocal", session_factory)
+    asked = []
+
+    def fake_fetch(latitude, longitude):
+        asked.append((latitude, longitude))
+        return [(datetime(2026, 6, 15, 10), 900.0), (datetime(2026, 6, 15, 11), 0.0)]
+
+    monkeypatch.setattr(sunshine, "fetch_sunshine", fake_fetch)
+    return asked
 
 
 @pytest.fixture
@@ -221,6 +241,24 @@ def make_card(db):
         return card
 
     return make
+
+
+@pytest.fixture
+def run_on_profiles(db):
+    """Notes the profiles that a charge ran on, by name, in order: the first is the starting profile."""
+
+    def run(transaction: ChargeTransaction, *names: str, started: datetime | None = None) -> None:
+        started = started or datetime.utcnow().replace(microsecond=0)
+        for index, name in enumerate(names):
+            profile = db.query(ChargingProfile).filter(ChargingProfile.name == name).one()
+            db.add(ChargeTransactionProfile(
+                charge_transaction_id=transaction.id, charging_profile_id=profile.id,
+                started_at=started + timedelta(minutes=10 * index),
+            ))
+        db.commit()
+        db.refresh(transaction)
+
+    return run
 
 
 @pytest.fixture

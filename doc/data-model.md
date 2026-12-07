@@ -10,7 +10,7 @@ All timestamps are UTC. Foreign keys are enforced (`PRAGMA foreign_keys=ON`).
 > This file is kept up to date by the Cursor rule `.cursor/rules/data-model.mdc`. Update it in the same change as
 > any change to the models or migrations.
 >
-> Last migration covered: **V29**.
+> Last migration covered: **V33**.
 
 ## Entity relationship diagram
 
@@ -22,6 +22,10 @@ erDiagram
     RESIDENTS ||--o{ CARDS : "owns"
     CARDS ||--o{ CHARGE_TRANSACTIONS : "starts"
     CHARGE_TRANSACTIONS ||--o{ POWER_LOGS : "records"
+    CHARGE_TRANSACTIONS ||--o{ CHARGE_TRANSACTION_PROFILES : "ran on"
+    CHARGING_PROFILES ||--o{ CHARGE_TRANSACTION_PROFILES : "used by"
+    CHARGING_PROFILES ||--o{ CHARGING_PROFILE_PERIODS : "limits by time of day"
+    CHARGING_PROFILES |o--o{ RESIDENTS : "selected by"
 
     LOCATIONS {
         integer id PK
@@ -52,6 +56,7 @@ erDiagram
         datetime invite_expires_at
         text login_token UK
         datetime login_expires_at
+        integer charging_profile_id FK "null means the default profile"
     }
 
     AUTH_SESSIONS {
@@ -78,6 +83,13 @@ erDiagram
         text rfid FK
         datetime created
         real final_energy_kwh
+    }
+
+    CHARGE_TRANSACTION_PROFILES {
+        integer id PK "the lowest id of a charge is its starting profile"
+        integer charge_transaction_id FK
+        integer charging_profile_id FK
+        datetime started_at "UTC, when the profile was sent to the charger"
     }
 
     POWER_LOGS {
@@ -116,11 +128,19 @@ erDiagram
     CHARGING_PROFILES {
         integer id PK
         text name
-        text profile_type "max_current"
+        text profile_type "power_schedule | sunshine (max_current is legacy)"
         text status "Draft | Active | Inactive"
-        decimal max_current
+        decimal max_current "legacy, not read"
+        integer is_default "1 for the profile used until a resident chooses"
         datetime created_at
         datetime updated_at
+    }
+
+    CHARGING_PROFILE_PERIODS {
+        integer id PK
+        integer profile_id FK
+        integer start_minute "minutes after local midnight"
+        real limit_kw "0 means no charging"
     }
 
     DAY_AHEAD_PRICES {
@@ -151,7 +171,16 @@ erDiagram
     SETTINGS {
         integer id PK "always 1"
         real petrol_price_eur_liter
+        real latitude "where the chargers are; null until set"
+        real longitude
         datetime updated_at
+    }
+
+    SUNSHINE_HOURS {
+        integer id PK
+        datetime starts_at UK "UTC start of the hour"
+        real irradiance_w_m2 "W/m², average of the hour"
+        datetime fetched_at
     }
 
     PRICING_STRATEGIES {
@@ -170,8 +199,11 @@ erDiagram
 
 `charge_transactions.station_id`, `refused_cards.station_id` and `station_connections.station_id` all hold the same
 OCPP station id, but there is no `stations` table: stations are not stored, only what they did.
-`refused_cards`, `station_connections`, `prices`, `charging_profiles`, `locations`, `day_ahead_prices`, `energy_price_versions`, `station_max_power`, `settings`, `pricing_strategies` and `pricing_strategy_schedule` have no foreign keys of their own.
+`refused_cards`, `station_connections`, `prices`, `charging_profiles`, `locations`, `day_ahead_prices`, `energy_price_versions`, `station_max_power`, `settings`, `sunshine_hours`, `pricing_strategies` and `pricing_strategy_schedule` have no foreign keys of their own.
 `auth_sessions.resident_id` references `residents` and is deleted with the resident.
+`charge_transaction_profiles.charge_transaction_id` references `charge_transactions` and is deleted with the charge; `charge_transaction_profiles.charging_profile_id` references `charging_profiles` and blocks deleting the profile.
+`residents.charging_profile_id` references `charging_profiles` and is cleared when that profile is deleted.
+`charging_profile_periods.profile_id` references `charging_profiles` and the periods are deleted with the profile.
 
 ## Tables
 
@@ -229,9 +261,10 @@ An account: a manager, a resident, or both. Despite the name this is the user ta
 | `roles` | TEXT | no | default `''`; comma separated role names, see `Role` (`manager`, `resident`) |
 | `household_id` | INTEGER | yes | FK to `households.id` |
 | `is_main_member` | INTEGER (bool) | no | default 0; the first resident of a household, receives invoices and can invite members |
+| `charging_profile_id` | INTEGER | yes | FK to `charging_profiles.id`, `ON DELETE SET NULL`. Empty means the default profile |
 
 Indexes: `idx_residents_email (email)`, `idx_residents_login_token (login_token)` unique,
-`idx_residents_household (household_id)`,
+`idx_residents_household (household_id)`, `idx_residents_charging_profile (charging_profile_id)`,
 `idx_households_one_main_member (household_id) WHERE is_main_member = 1` unique (at most one main member per household).
 
 Legacy columns that are still in the table but no longer used (cleared by V20; the address lives on `locations`, linked from `households`, since V21):
@@ -285,6 +318,25 @@ One charge, started with a card at a station.
 | `final_energy_kwh` | REAL | yes | |
 
 Indexes: `ix_charge_transactions_rfid (rfid)`, `idx_charge_transactions_created (created)`.
+
+### `charge_transaction_profiles`
+
+The charging profiles a charge ran on, added by V33. The station controller adds a row when it sends the profile of the
+resident to the charger: when the charge starts, and again when the resident switches profile during the charge.
+**The row with the lowest `id` of a charge is its starting profile** (the API shows it as `starting_profile`); later
+rows are the switches, in order. A charge that already runs on the profile of its latest row adds nothing, so the
+hourly resend of the `sunshine` forecast is not a switch. The profile that is recorded is the one that was sent: a
+resident on `sunshine` while there is no forecast gets the default profile, and the row names that one. Charges from
+before V33 have no rows.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | INTEGER | no | PK, autoincrement |
+| `charge_transaction_id` | INTEGER | no | FK to `charge_transactions.id`, `ON DELETE CASCADE` |
+| `charging_profile_id` | INTEGER | no | FK to `charging_profiles.id`, `ON DELETE RESTRICT` |
+| `started_at` | DATETIME | no | default now (UTC); when the profile was sent to the charger |
+
+Indexes: `idx_charge_transaction_profiles_transaction (charge_transaction_id, id)`, `idx_charge_transaction_profiles_profile (charging_profile_id)`.
 
 ### `power_logs`
 
@@ -351,19 +403,49 @@ Indexes: `idx_prices_type_end_date (price_type, end_date)`.
 
 ### `charging_profiles`
 
-A charging limit, for example a maximum current.
+A charging limit. The profiles are provided with the system: the migrations insert them, and nothing in the API or the
+portals creates, changes or removes one (management only reads them, on the Profiles page). `power_schedule` is a
+daily schedule of power limits, stored in `charging_profile_periods`. `sunshine` charges in proportion to the strength of the sun.
+`max_current` (a cap on the current in amps) is a legacy type of the first version; rows of it that exist are left in
+the table but are not read and not shown.
+
+The migrations add three active profiles for the 22 kW chargers:
+- `standard` (V30, the default): 11 kW (half power), and no charging between 16:00 and 22:00 local time. A resident who
+  has not chosen charges with `standard`.
+- `boost` (V30): 22 kW all day.
+- `sunshine` (V31): one period of 22 kW, the power in full sun. The station controller scales it with `sunshine_hours`:
+  about 800 W/m² (a clear midday) and anything stronger charge at 22 kW, half that sun charges at 11 kW, and no sun
+  charges nothing. So around noon on a clear day the charge is at full power. Residents can only choose it once the
+  location is set in `settings`. When there is no forecast for the current hour, a charge of a resident on `sunshine`
+  follows the default profile.
 
 | Column | Type | Null | Notes |
 |---|---|---|---|
 | `id` | INTEGER | no | PK, autoincrement |
 | `name` | VARCHAR(255) | no | |
-| `profile_type` | VARCHAR(50) | no | `max_current` (`ProfileType`) |
+| `profile_type` | VARCHAR(50) | no | `power_schedule`, `sunshine` or the legacy `max_current` (`ProfileType`). Stored as the enum name in capitals |
 | `status` | VARCHAR(20) | no | default `Draft`; `Draft`, `Active` or `Inactive` (`ProfileStatus`) |
-| `max_current` | DECIMAL(5,2) | yes | for the `max_current` type |
+| `max_current` | DECIMAL(5,2) | yes | legacy, for the `max_current` type. Not read |
+| `is_default` | INTEGER | no | default 0; 1 for the profile used until a resident chooses. At most one row is 1 |
 | `created_at` | TIMESTAMP WITH TIME ZONE | yes | default now |
 | `updated_at` | TIMESTAMP WITH TIME ZONE | yes | default now, updated on change |
 
-Indexes: `idx_charging_profiles_type (profile_type)`, `idx_charging_profiles_status (status)`.
+Indexes: `idx_charging_profiles_type (profile_type)`, `idx_charging_profiles_status (status)`,
+`idx_charging_profiles_one_default (is_default) WHERE is_default = 1` unique.
+
+### `charging_profile_periods`
+
+One slice of a daily power schedule. The limit applies from `start_minute` (minutes after local midnight) until the
+next slice, and the schedule repeats every day. `limit_kw` 0 means the car is not charged. The `sunshine` profile has
+one slice, whose `limit_kw` is the power in full sun; its `start_minute` is not a time of day. The power of an hour
+is that limit times the sun of the hour divided by 800 W/m², and never more than the limit.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | INTEGER | no | PK, autoincrement |
+| `profile_id` | INTEGER | no | FK to `charging_profiles.id`, `ON DELETE CASCADE` |
+| `start_minute` | INTEGER | no | 0 up to but not including 1440. Unique per profile |
+| `limit_kw` | REAL | no | 0 or more |
 
 ### `day_ahead_prices`
 
@@ -436,7 +518,29 @@ when it is missing. Everybody who is signed in can read it (`GET /settings/`), a
 |---|---|---|---|
 | `id` | INTEGER | no | PK; always 1 |
 | `petrol_price_eur_liter` | REAL | no | default 2.0, above 0; the price of a liter of petrol. The resident portal uses it to show what the charged energy would have cost in a petrol car |
+| `latitude` | REAL | yes | added by V31; -90 to 90. Where the chargers are. Empty until management sets it. The sunshine profile needs it |
+| `longitude` | REAL | yes | added by V31; -180 to 180. Both or neither of latitude and longitude are set |
 | `updated_at` | DATETIME | no | default now |
+
+`PUT /settings/` changes only the fields that are sent. A new location empties `sunshine_hours` and fetches the
+forecast of the new place; removing the location empties `sunshine_hours`.
+
+### `sunshine_hours`
+
+The sunshine forecast of the location in `settings`. V31 added the table with the seconds of sunshine of each hour;
+V32 stores the sun's power instead, because the profile charges in proportion to it. The old rows were a cache, so
+V32 drops them. The cloud API retrieves the forecast from Open-Meteo (`hourly=shortwave_radiation`, the average
+shortwave radiation of the hour in W/m², no key needed) when the location is set, and again every 3 hours or when the
+current hour is missing (`sunshine.py`). Every retrieval replaces all rows, so the table holds the latest forecast:
+today and the two days after it. The station controller reads it to set the power of the `sunshine` profile.
+Open-Meteo labels a value with the end of its hour; `starts_at` is the start.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | INTEGER | no | PK, autoincrement |
+| `starts_at` | DATETIME | no | unique; UTC start of the hour |
+| `irradiance_w_m2` | REAL | no | 0 or more; average shortwave radiation of the hour, in W/m². About 800 is a clear midday |
+| `fetched_at` | DATETIME | no | default now; when the forecast was retrieved |
 
 ### `pricing_strategies`
 
@@ -490,8 +594,13 @@ Indexes: `idx_pricing_strategy_schedule_start_date` (unique, on `start_date`).
 - A card cannot be deleted while a charge refers to it, and a resident cannot be deleted while a card refers to
   them (`ON DELETE RESTRICT`).
 - Deleting a resident deletes that resident's auth sessions (`ON DELETE CASCADE`).
-- Deleting a charge deletes its power logs (`ON DELETE CASCADE`).
+- Deleting a charge deletes its power logs and the profiles it ran on (`ON DELETE CASCADE`).
+- A charging profile that a charge ran on cannot be deleted (`charge_transaction_profiles`, `ON DELETE RESTRICT`).
 - A location cannot be deleted while a household refers to it (the API answers 409).
+- Deleting a charging profile clears `residents.charging_profile_id` (`ON DELETE SET NULL`) and deletes its periods
+  (`ON DELETE CASCADE`). The API does not offer delete or any other change: the profiles are provided with the system.
+- `sunshine_hours` has no foreign keys. Every retrieval deletes all rows and stores the new forecast; removing the
+  location deletes them.
 
 ## Differences in the station controller models
 
@@ -499,6 +608,11 @@ Indexes: `idx_pricing_strategy_schedule_start_date` (unique, on `start_date`).
 
 - `households`: only `id`, `start_date`, `end_date`.
 - `cards`: without `name` and `onboarding_expires_at`.
-- Not declared: `locations`, `prices`, `charging_profiles`, `day_ahead_prices`, `energy_price_versions`, `auth_sessions`, `settings`, `pricing_strategies`, `pricing_strategy_schedule`.
+- `residents`: the columns the controller reads, including `charging_profile_id`. Not `is_main_member`.
+- `charging_profiles`: only `id`, `name`, `profile_type`, `status`, `is_default` and the periods. The controller reads them to limit a charge.
+- `charging_profile_periods`: declared in full.
+- `sunshine_hours`: declared without `fetched_at`. The controller reads it for the sunshine profile.
+- Not declared: `locations`, `prices`, `day_ahead_prices`, `energy_price_versions`, `auth_sessions`, `settings`, `pricing_strategies`, `pricing_strategy_schedule`.
 - `station_max_power`: declared in full (the station controller writes it).
-- `residents`, `charge_transactions`, `power_logs`, `refused_cards`, `station_connections` match the cloud API models.
+- `charge_transaction_profiles`: declared in full (the station controller writes it).
+- `charge_transactions`, `power_logs`, `refused_cards`, `station_connections` match the cloud API models.

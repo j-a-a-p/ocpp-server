@@ -2,11 +2,11 @@ from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import and_, or_
 from models import (
     Household, Location, Resident, ResidentStatus, Role, Card, RefusedCard,
-    ChargingProfile, ProfileType, ProfileStatus, EnergyPriceVersion, Price, TARIFF_TYPES,
+    ChargingProfile, FACTORY_PROFILE_TYPES, EnergyPriceVersion, Price, TARIFF_TYPES,
     PRICING_STRATEGIES, PricingStrategy, PricingStrategySchedule, DayAheadPrice, NORMAAL_DAL, DAY_AHEAD_15MIN,
 )
 from pricing import DEFAULT_VAT_PERCENT, all_in_price_eur_kwh
-from schemas import CardBase, ChargingProfileCreate, ChargingProfileUpdate
+from schemas import CardBase
 from tariff import DAL, NORMAAL, local_today, tariff_at, to_local
 from datetime import datetime, date, timezone
 from typing import List, Optional
@@ -425,63 +425,15 @@ def total_power_log_cost(power_logs, prices: PriceLookup) -> float:
     """What the energy of a charge costs: the sum of the delta_power_cost of its logs."""
     return sum(delta_cost for _, _, delta_cost in _priced_steps(power_logs, prices))
 
-# Charging Profile CRUD operations
-def create_charging_profile(db: Session, profile: ChargingProfileCreate) -> ChargingProfile:
-    db_profile = ChargingProfile(
-        name=profile.name,
-        profile_type=ProfileType(profile.profile_type),
-        max_current=profile.max_current
+# Charging profiles are provided with the system (see the migrations). They are only read.
+def get_charging_profiles(db: Session) -> List[ChargingProfile]:
+    """The factory profiles in the order they were added: standard, boost, sunshine."""
+    return (
+        db.query(ChargingProfile)
+        .filter(ChargingProfile.profile_type.in_(FACTORY_PROFILE_TYPES))
+        .order_by(ChargingProfile.id)
+        .all()
     )
-    db.add(db_profile)
-    db.commit()
-    db.refresh(db_profile)
-    return db_profile
-
-def get_charging_profiles(db: Session, skip: int = 0, limit: int = 100) -> List[ChargingProfile]:
-    return db.query(ChargingProfile).offset(skip).limit(limit).all()
 
 def get_charging_profile(db: Session, profile_id: int) -> Optional[ChargingProfile]:
     return db.query(ChargingProfile).filter(ChargingProfile.id == profile_id).first()
-
-def update_charging_profile(db: Session, profile_id: int, profile: ChargingProfileUpdate) -> Optional[ChargingProfile]:
-    db_profile = get_charging_profile(db, profile_id)
-    if not db_profile:
-        return None
-    
-    update_data = profile.dict(exclude_unset=True)
-    
-    # Convert string values to enums if provided
-    if "profile_type" in update_data:
-        update_data["profile_type"] = ProfileType(update_data["profile_type"])
-    if "status" in update_data:
-        update_data["status"] = ProfileStatus(update_data["status"])
-    
-    for field, value in update_data.items():
-        setattr(db_profile, field, value)
-    
-    db_profile.updated_at = datetime.utcnow()
-    db.commit()
-    db.refresh(db_profile)
-    return db_profile
-
-def inactivate_charging_profile(db: Session, profile_id: int) -> Optional[ChargingProfile]:
-    db_profile = get_charging_profile(db, profile_id)
-    if not db_profile:
-        return None
-    
-    db_profile.status = ProfileStatus.INACTIVE
-    db_profile.updated_at = datetime.utcnow()
-    db.commit()
-    db.refresh(db_profile)
-    return db_profile
-
-def reactivate_charging_profile(db: Session, profile_id: int) -> Optional[ChargingProfile]:
-    db_profile = get_charging_profile(db, profile_id)
-    if not db_profile:
-        return None
-    
-    db_profile.status = ProfileStatus.DRAFT
-    db_profile.updated_at = datetime.utcnow()
-    db.commit()
-    db.refresh(db_profile)
-    return db_profile

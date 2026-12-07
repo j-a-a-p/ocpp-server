@@ -20,11 +20,7 @@ MANAGEMENT_ENDPOINTS = [
     ("POST", "/charging-costs/"),
     ("PUT", "/settings/"),
     ("GET", "/charging-profiles/"),
-    ("GET", "/charging-profiles/types/available"),
-    ("POST", "/charging-profiles/"),
-    ("PUT", "/charging-profiles/1"),
-    ("PUT", "/charging-profiles/1/inactivate"),
-    ("PUT", "/charging-profiles/1/reactivate"),
+    ("GET", "/charging-profiles/1"),
 ]
 
 # What the resident portal calls. Not for managers only: a resident who is not a manager uses them.

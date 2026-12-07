@@ -29,6 +29,13 @@ const stack = (validate: Response) =>
     "GET /cards/refused": json({ detail: "No refused cards found" }, 404),
     "GET /settings/": json({ petrol_price_eur_liter: 2, updated_at: "2026-12-06T10:00:00" }),
     "GET /charging-now": json({ charging: false, price_type: "normaal_dal", rate_eur_kwh: 0.29, tariff: "dal" }),
+    "GET /charging-profiles/mine": json({
+      selected_id: 1,
+      profiles: [
+        { id: 1, name: "standard", summary: "11 kW, no charging between 16:00 and 22:00" },
+        { id: 2, name: "boost", summary: "22 kW" },
+      ],
+    }),
   });
 
 const open = (path: string) => {

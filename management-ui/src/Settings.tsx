@@ -8,6 +8,7 @@ import EnergyPriceCard from "./components/EnergyPriceCard";
 import PetrolPriceCard from "./components/PetrolPriceCard";
 import PriceComparisonCard from "./components/PriceComparisonCard";
 import PricingStrategiesCard from "./components/PricingStrategiesCard";
+import SunshineLocationCard from "./components/SunshineLocationCard";
 import dayjs from "dayjs";
 import { parseUtc } from "./utils/dates";
 import { formatEuro, formatNumber } from "./utils/format";
@@ -235,6 +236,7 @@ const Settings: React.FC = () => {
     <PricingStrategiesCard />
     <EnergyPriceCard />
     <PetrolPriceCard />
+    <SunshineLocationCard />
     <DevicesCard />
     <BackupCard />
     </Flex>

@@ -21,8 +21,23 @@ Cookie authentication. A login creates one session for that device and leaves th
 
 ## Settings
 
-- `GET /settings/` returns the general settings: `petrol_price_eur_liter` (2.0 by default) and `updated_at`. Any signed-in account.
-- `PUT /settings/` with `{ "petrol_price_eur_liter": 2.15 }` saves them (must be above 0). Manager only.
+- `GET /settings/` returns the general settings: `petrol_price_eur_liter` (2.0 by default), `latitude` and `longitude` (where the chargers are, `null` until set) and `updated_at`. Any signed-in account.
+- `PUT /settings/` saves the settings that are sent, the others stay as they are: `{ "petrol_price_eur_liter": 2.15 }` (must be above 0) and/or `{ "latitude": 52.37, "longitude": 4.89 }` (-90 to 90 and -180 to 180; both numbers, or both `null` to remove the location). A new location empties the stored sunshine hours and fetches the forecast of the new place from Open-Meteo in the background. Manager only.
+
+## Charging profiles
+
+The profiles (`standard`, `boost`, `sunshine`) are provided with the system, so there is no way to create, change or delete one. `sunshine` charges in proportion to the sun's power at the location in the settings (Open-Meteo, W/m²): about 800 W/m², a clear midday, is the full power of the profile, and a weaker hour charges less.
+
+- `GET /charging-profiles/` and `GET /charging-profiles/{id}` (manager only) show a profile: `name`, `profile_type` (`power_schedule` or `sunshine`), `status`, `is_default`, `summary` (what it does, in words), `unavailable_reason` (why residents cannot choose it now, `null` when they can; `sunshine` needs the location in the settings) and `periods`.
+- `GET /charging-profiles/mine` (resident) returns the profiles the resident can choose (`id`, `name`, `summary`) and `selected_id`, the one that applies now: the one they chose, or the default (`standard`). `sunshine` is only in the list when the location is set.
+- `PUT /charging-profiles/mine` with `{ "profile_id": 3 }` (resident) chooses the profile for the resident's charges.
+
+### Profiles of a charge
+
+The station controller records the profile it sends to the charger: at the start of a charge, and again when the resident switches profile during the charge.
+
+- Every charge from `GET /charge-transactions/my-transactions`, `GET /charge-transactions/` and `GET /charge-transactions/resident/{id}` has `profiles` (a list of `{ "profile_id", "name", "started_at" }`, in order, the starting profile first) and `starting_profile` (the name of the first one). Both are empty (`[]` and `null`) for charges from before the profiles were recorded.
+- Every log from `GET /power-logs/` (manager only) has `starting_profile`, the profile its charge started on (`null` when not recorded).
 
 ## Pricing strategies (manager)
 

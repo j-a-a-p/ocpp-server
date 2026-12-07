@@ -11,6 +11,7 @@ from meter_values_manager import MeterValuesManager
 from transaction_service import TransactionService
 from refused_card_service import RefusedCardService
 from charging_profile import ChargingProfileManager
+from charging_schedule import profile_for_rfid, profile_for_transaction, record_profile, transaction_profile
 from station_connection_service import StationConnectionService
 from station_max_power_service import StationMaxPowerService, max_power_kw
 
@@ -36,6 +37,8 @@ class ChargePoint(BaseChargePoint):
         self.max_power_limit = 32.0      # Maximum 32A
         self.power_step = 2.0            # Change by 2A each time
         self.dynamic_load_task = None
+        # transaction id -> profile id already sent to the charger. A new choice sends again.
+        self._profile_attempted = {}
 
     async def start(self):
         """Handles the messages of the station until the connection ends, and records that it was online."""
@@ -146,6 +149,9 @@ class ChargePoint(BaseChargePoint):
             return self.refuse_start()
 
         logging.info(f"Transaction stored in database with ID: {transaction.id}")
+        # Answer StartTransaction first. The profile goes out after that, otherwise a charger
+        # that handles one message at a time never sees the answer.
+        self.schedule_resident_profile(connector_id, transaction.id, id_tag)
         return call_result.StartTransaction(
             transaction_id=transaction.id,
             id_tag_info={"status": AuthorizationStatus.accepted}
@@ -177,6 +183,9 @@ class ChargePoint(BaseChargePoint):
         self.station_is_seen()
 
         self.meter_values_manager.log_meter_values(connector_id, transaction_id, meter_value)
+        # A resident can switch profile while the car is plugged in. The next reading applies it.
+        if transaction_id:
+            self.schedule_resident_profile(connector_id, transaction_id)
 
         return call_result.MeterValues()
 
@@ -194,6 +203,7 @@ class ChargePoint(BaseChargePoint):
         """Handle the StopTransaction event from the charge point."""
         
         logging.info(f"StopTransaction received: Transaction {transaction_id}, RFID {id_tag}, Meter stop {meter_stop}")
+        self._profile_attempted.pop(transaction_id, None)
 
         return call_result.StopTransaction(
             id_tag_info={"status": AuthorizationStatus.accepted}
@@ -211,6 +221,31 @@ class ChargePoint(BaseChargePoint):
         except Exception as e:
             logging.error(f"Error handling SetChargingProfile: {e}")
             return call_result.SetChargingProfile(status=ChargingProfileStatus.rejected)
+
+    def schedule_resident_profile(self, connector_id: int, transaction_id: int, rfid: str | None = None):
+        """Sends the resident's charging profile once this handler has answered the charger."""
+        asyncio.create_task(self.apply_resident_profile(connector_id, transaction_id, rfid))
+
+    async def apply_resident_profile(self, connector_id: int, transaction_id: int, rfid: str | None = None):
+        """Tells the charger the power schedule of the resident who is charging."""
+        try:
+            chosen = profile_for_rfid(rfid) if rfid else profile_for_transaction(transaction_id)
+            if chosen is None:
+                return
+            profile = transaction_profile(chosen, transaction_id)
+            # Sent again only when it differs from what the charger got: when the resident chose another profile,
+            # when the day changes, and for the sunshine profile when the forecast moves on an hour.
+            if self._profile_attempted.get(transaction_id) == profile:
+                return
+            self._profile_attempted[transaction_id] = profile
+            record_profile(transaction_id, chosen.id)
+            request = call.SetChargingProfile(
+                connector_id=connector_id,
+                cs_charging_profiles=profile,
+            )
+            await asyncio.wait_for(self.call(request), timeout=10.0)
+        except Exception as e:
+            logging.warning(f"Could not apply the charging profile for transaction {transaction_id}: {e}")
 
     async def set_charging_profile(self, connector_id: int, power_limit: float, unit: ChargingRateUnitType = ChargingRateUnitType.amps, profile_id: int = 1):
         """

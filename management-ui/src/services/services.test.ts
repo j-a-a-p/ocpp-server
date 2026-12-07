@@ -119,7 +119,10 @@ describe("chargingCostService", () => {
 });
 
 describe("chargingProfileService", () => {
-  const profile = { id: 4, name: "Night", profile_type: "max_current", status: "Draft", max_current: 16, created_at: "x", updated_at: "x" };
+  const profile = {
+    id: 4, name: "standard", profile_type: "power_schedule", status: "Active", is_default: true,
+    summary: "11 kW, no charging between 16:00 and 22:00", unavailable_reason: null, periods: [],
+  };
 
   it("lists the profiles", async () => {
     mockFetch({ "GET /charging-profiles/": json([profile]) });
@@ -127,52 +130,13 @@ describe("chargingProfileService", () => {
     expect(await chargingProfileService.getProfiles()).toEqual([profile]);
   });
 
-  it("creates a profile", async () => {
-    const fetchMock = mockFetch({ "POST /charging-profiles/": json(profile) });
+  it("fails when the profiles cannot be read", async () => {
+    mockFetch({ "GET /charging-profiles/": json({}, 500) });
 
-    await chargingProfileService.createProfile({ name: "Night", profile_type: "max_current", max_current: 16 });
-
-    expect(fetchMock.mock.calls[0][1]).toMatchObject({
-      method: "POST",
-      body: JSON.stringify({ name: "Night", profile_type: "max_current", max_current: 16 }),
-    });
+    await expect(chargingProfileService.getProfiles()).rejects.toThrow("Failed to fetch charging profiles");
   });
 
-  it("fails with the reason of the API when creating", async () => {
-    mockFetch({ "POST /charging-profiles/": json({ detail: "max_current is required for max_current profile type" }, 400) });
-
-    await expect(chargingProfileService.createProfile({ name: "x", profile_type: "max_current" })).rejects.toThrow(
-      "max_current is required"
-    );
-  });
-
-  it("updates a profile", async () => {
-    const fetchMock = mockFetch({ "PUT /charging-profiles/4": json(profile) });
-
-    await chargingProfileService.updateProfile(4, { name: "Day" });
-
-    expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: "PUT", body: JSON.stringify({ name: "Day" }) });
-  });
-
-  it("returns the profile from the answer when inactivating and reactivating", async () => {
-    mockFetch({
-      "PUT /charging-profiles/4/inactivate": json({ message: "ok", profile: { ...profile, status: "Inactive" } }),
-      "PUT /charging-profiles/4/reactivate": json({ message: "ok", profile: { ...profile, status: "Draft" } }),
-    });
-
-    expect((await chargingProfileService.inactivateProfile(4)).status).toBe("Inactive");
-    expect((await chargingProfileService.reactivateProfile(4)).status).toBe("Draft");
-  });
-
-  it("fails when inactivating an unknown profile", async () => {
-    mockFetch({ "PUT /charging-profiles/9/inactivate": json({}, 404) });
-
-    await expect(chargingProfileService.inactivateProfile(9)).rejects.toThrow("Failed to inactivate charging profile");
-  });
-
-  it("reads the available types", async () => {
-    mockFetch({ "GET /charging-profiles/types/available": json({ profile_types: [{ value: "max_current", label: "Max Current", description: "", fields: ["max_current"] }] }) });
-
-    expect((await chargingProfileService.getAvailableProfileTypes()).profile_types[0].fields).toEqual(["max_current"]);
+  it("only reads: there is no way to change a profile", () => {
+    expect(Object.keys(chargingProfileService)).toEqual(["getProfiles"]);
   });
 });

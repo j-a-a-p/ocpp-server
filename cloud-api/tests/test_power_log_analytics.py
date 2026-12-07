@@ -66,6 +66,7 @@ class TestEnergy:
             "current_year_summary": {"total_records": 0, "total_hours": 0, "total_kwh": 0, "max_power_kw": 0, "avg_power_kw": 0},
             "monthly_data": [],
             "hourly_by_year": [],
+            "current_year_kwh_by_profile": [],
         }
 
 
@@ -132,6 +133,49 @@ class TestEnergyPerHour:
         [year] = analytics()["hourly_by_year"]
 
         assert (year["year"], year["hourly_kwh"][0], sum(year["hourly_kwh"])) == (2024, 1, 1)
+
+
+class TestEnergyPerProfile:
+    def by_profile(self, analytics) -> dict:
+        return {entry["profile"]: entry["kwh"] for entry in analytics()["current_year_kwh_by_profile"]}
+
+    def test_the_energy_of_a_charge_goes_to_its_profile(self, charge, analytics, run_on_profiles):
+        run_on_profiles(charge(local(11, 20, 10), (0, 7, 1), (5, 7, 4)), "boost", started=local(11, 20, 10))
+        run_on_profiles(charge(local(11, 21, 10), (0, 7, 2)), "standard", started=local(11, 21, 10))
+
+        assert self.by_profile(analytics) == {"standard": 2, "boost": 4}
+
+    def test_a_switch_splits_the_charge(self, charge, analytics, run_on_profiles):
+        # standard from 10:00, boost from 10:10 (the fixture starts each next profile 10 minutes later).
+        transaction = charge(local(11, 20, 10), (0, 7, 1), (5, 7, 3), (15, 7, 8), (20, 7, 10))
+        run_on_profiles(transaction, "standard", "boost", started=local(11, 20, 10))
+
+        assert self.by_profile(analytics) == {"standard": 3, "boost": 7}
+
+    def test_logs_from_before_the_first_profile_was_sent_count_for_the_starting_profile(
+        self, charge, analytics, run_on_profiles
+    ):
+        transaction = charge(local(11, 20, 10), (0, 7, 2), (5, 7, 3))
+        run_on_profiles(transaction, "sunshine", started=local(11, 20, 10, 3))
+
+        assert self.by_profile(analytics) == {"sunshine": 3}
+
+    def test_charges_without_a_recorded_profile_are_not_recorded_and_come_last(
+        self, charge, analytics, run_on_profiles
+    ):
+        charge(local(11, 20, 9), (0, 7, 5))
+        run_on_profiles(charge(local(11, 20, 10), (0, 7, 1)), "sunshine", started=local(11, 20, 10))
+        run_on_profiles(charge(local(11, 20, 11), (0, 7, 2)), "standard", started=local(11, 20, 11))
+
+        entries = analytics()["current_year_kwh_by_profile"]
+
+        assert entries == [{"profile": "standard", "kwh": 2}, {"profile": "sunshine", "kwh": 1}, {"profile": None, "kwh": 5}]
+
+    def test_only_the_current_year(self, charge, analytics, run_on_profiles):
+        run_on_profiles(charge(local(6, 1, 10, year=2025), (0, 7, 4)), "boost", started=local(6, 1, 10, year=2025))
+        run_on_profiles(charge(local(11, 20, 10), (0, 7, 2)), "standard", started=local(11, 20, 10))
+
+        assert self.by_profile(analytics) == {"standard": 2}
 
 
 class TestEndpoint:

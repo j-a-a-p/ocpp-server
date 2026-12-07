@@ -11,6 +11,14 @@ export interface PowerLog {
   kwh_rate?: number;
 }
 
+/** A charging profile that a charge ran on. */
+export interface ChargeTransactionProfile {
+  profile_id: number;
+  name: string;
+  /** When the profile was sent to the charger (UTC). */
+  started_at: string;
+}
+
 export interface ChargeTransaction {
   id: number;
   station_id: string;
@@ -19,6 +27,9 @@ export interface ChargeTransaction {
   created: string;
   final_energy_kwh: number | null;
   power_logs: PowerLog[];
+  /** The profiles the charge ran on, the starting profile first. Empty for charges from before they were recorded. */
+  profiles?: ChargeTransactionProfile[];
+  starting_profile?: string | null;
 }
 
 export interface MonthlyEnergyStats {

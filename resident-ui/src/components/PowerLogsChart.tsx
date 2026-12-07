@@ -1,16 +1,21 @@
 import { Line } from "@ant-design/charts";
-import { Flex, Statistic, theme } from "antd";
-import type { PowerLog } from "../services/chargeTransactionService";
+import { Flex, Statistic, Tag, theme, Typography } from "antd";
+import type { ChargeTransactionProfile, PowerLog } from "../services/chargeTransactionService";
 import { useThemeMode } from "../theme/themeContext";
+import { parseUtc } from "../utils/dates";
 import { formatEuro, formatInteger, formatNumber } from "../utils/format";
 import { runningTotals } from "../utils/energy";
 
 interface PowerLogsChartProps {
   powerLogs: PowerLog[];
   transactionId: number;
+  /** The profiles the charge ran on, the starting profile first. */
+  profiles?: ChargeTransactionProfile[];
 }
 
-const PowerLogsChart: React.FC<PowerLogsChartProps> = ({ powerLogs, transactionId }) => {
+const clock = (moment: string) => parseUtc(moment).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+
+const PowerLogsChart: React.FC<PowerLogsChartProps> = ({ powerLogs, transactionId, profiles = [] }) => {
   const { token } = theme.useToken();
   const { isDark } = useThemeMode();
 
@@ -36,8 +41,21 @@ const PowerLogsChart: React.FC<PowerLogsChartProps> = ({ powerLogs, transactionI
     { title: "Cost", value: formatEuro(last.cost) },
   ];
 
+  const [starting, ...switches] = profiles;
+
   return (
     <div style={{ padding: "8px 8px 16px" }} aria-label={`Energy over time for session ${transactionId}`}>
+      {starting && (
+        <Flex gap={8} wrap align="center" justify="center" style={{ marginBottom: 8 }}>
+          <Typography.Text type="secondary">Starting profile</Typography.Text>
+          <Tag color="blue" style={{ marginInlineEnd: 0 }}>{starting.name}</Tag>
+          {switches.map((profile) => (
+            <Typography.Text type="secondary" key={`${profile.profile_id}-${profile.started_at}`}>
+              switched to <Tag style={{ marginInlineEnd: 0 }}>{profile.name}</Tag> at {clock(profile.started_at)}
+            </Typography.Text>
+          ))}
+        </Flex>
+      )}
       <Line
         data={data}
         xField="time"

@@ -53,7 +53,7 @@ const ChargesCard: React.FC<ChargesCardProps> = ({ transactions, loading }) => {
                 </Flex>
               }
             >
-              <PowerLogsChart powerLogs={record.power_logs} transactionId={record.id} />
+              <PowerLogsChart powerLogs={record.power_logs} transactionId={record.id} profiles={record.profiles} />
             </Suspense>
           ),
           expandIcon: ({ expanded, expandable, onExpand, record }) =>
@@ -97,6 +97,16 @@ const ChargesCard: React.FC<ChargesCardProps> = ({ transactions, loading }) => {
             title: "Station",
             dataIndex: "station_id",
             key: "station_id",
+          },
+          {
+            title: "Profile",
+            key: "profiles",
+            render: (_: unknown, record) => {
+              const profiles = record.profiles ?? [];
+              if (profiles.length === 0) return <Text type="secondary">-</Text>;
+              // The profiles in the order the charge ran on them: standard → boost when the resident switched.
+              return <Text>{profiles.map((profile) => profile.name).join(" → ")}</Text>;
+            },
           },
           {
             title: "Energy",

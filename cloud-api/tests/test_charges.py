@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 
 from crud import calculate_power_log_costs
-from models import PowerLog
+from models import ChargeTransaction, ChargeTransactionProfile, PowerLog
 
 # The migrations start with a price of 0.30 per kWh (normaal) and 0.29 (dal: weekend and 21:00-07:00 Dutch time).
 DEFAULT_PRICE = 0.30
@@ -188,6 +188,86 @@ class TestPowerLogsEndpoint:
         logs = user.get("/power-logs/", params={"skip": 1, "limit": 1}).json()
 
         assert [log["energy_kwh"] for log in logs] == [2.0]
+
+
+class TestTheProfilesAChargeRanOn:
+    def test_a_charge_lists_its_profiles_with_the_starting_profile_first(
+        self, user, me, make_card, make_transaction, run_on_profiles
+    ):
+        charge = make_transaction(make_card(me), [(0, 7.0, 1.0)])
+        run_on_profiles(charge, "standard", "boost", "standard")
+
+        body = user.get("/charge-transactions/my-transactions").json()[0]
+
+        assert [profile["name"] for profile in body["profiles"]] == ["standard", "boost", "standard"]
+        assert body["starting_profile"] == "standard"
+        assert set(body["profiles"][0]) == {"profile_id", "name", "started_at"}
+
+    def test_the_starting_profile_is_the_first_one_even_when_the_resident_switched(
+        self, user, me, make_card, make_transaction, run_on_profiles
+    ):
+        charge = make_transaction(make_card(me), [(0, 7.0, 1.0)])
+        run_on_profiles(charge, "boost", "standard")
+
+        body = user.get("/charge-transactions/my-transactions").json()[0]
+
+        assert body["starting_profile"] == "boost"
+
+    def test_a_charge_that_did_not_record_its_profile_has_none(self, user, me, make_card, make_transaction):
+        make_transaction(make_card(me), [(0, 7.0, 1.0)])
+
+        body = user.get("/charge-transactions/my-transactions").json()[0]
+
+        assert body["profiles"] == []
+        assert body["starting_profile"] is None
+
+    def test_every_charge_has_its_own_profiles(self, user, me, make_card, make_transaction, run_on_profiles):
+        card = make_card(me)
+        first = make_transaction(card, [(0, 7.0, 1.0)])
+        second = make_transaction(card, [(0, 7.0, 1.0)])
+        run_on_profiles(first, "standard")
+        run_on_profiles(second, "sunshine", "boost")
+
+        charges = {charge["id"]: charge for charge in user.get("/charge-transactions/my-transactions").json()}
+
+        assert [profile["name"] for profile in charges[first.id]["profiles"]] == ["standard"]
+        assert [profile["name"] for profile in charges[second.id]["profiles"]] == ["sunshine", "boost"]
+
+    def test_the_api_key_endpoints_show_them_too(
+        self, client, api_key_headers, me, make_card, make_transaction, run_on_profiles
+    ):
+        charge = make_transaction(make_card(me), [(0, 7.0, 1.0)])
+        run_on_profiles(charge, "boost")
+
+        everything = client.get("/charge-transactions/", headers=api_key_headers).json()
+        of_resident = client.get(f"/charge-transactions/resident/{me.id}", headers=api_key_headers).json()
+
+        assert everything[0]["starting_profile"] == "boost"
+        assert of_resident[0]["starting_profile"] == "boost"
+
+    def test_the_profiles_go_with_the_charge_when_it_is_deleted(self, db, me, make_card, make_transaction, run_on_profiles):
+        charge = make_transaction(make_card(me), [])
+        run_on_profiles(charge, "standard")
+        db.connection().exec_driver_sql("PRAGMA foreign_keys = ON")
+
+        db.query(ChargeTransaction).filter(ChargeTransaction.id == charge.id).delete()
+        db.commit()
+
+        assert db.query(ChargeTransactionProfile).count() == 0
+
+    def test_the_power_logs_show_the_starting_profile(
+        self, user, me, make_card, make_transaction, run_on_profiles
+    ):
+        card = make_card(me)
+        with_profile = make_transaction(card, [(0, 7.0, 1.0), (5, 7.0, 2.0)])
+        without = make_transaction(card, [(0, 7.0, 5.0)])
+        run_on_profiles(with_profile, "boost", "standard")
+
+        logs = user.get("/power-logs/").json()
+
+        by_energy = {log["energy_kwh"]: log["starting_profile"] for log in logs}
+        assert by_energy == {1.0: "boost", 2.0: "boost", 5.0: None}
+        assert without.id != with_profile.id
 
 
 class TestCostCalculation:

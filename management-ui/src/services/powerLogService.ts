@@ -21,8 +21,16 @@ export interface HourlyYear {
   hourly_kwh: number[];
 }
 
+export interface ProfileEnergy {
+  /** The name of the charging profile; null for charges that did not record one. */
+  profile: string | null;
+  kwh: number;
+}
+
 export interface PowerLogAnalytics {
   current_year_summary: PeriodSummary;
+  /** The energy of the current year per charging profile, split at the moment a charge switched profile. */
+  current_year_kwh_by_profile?: ProfileEnergy[];
   /** The last twelve months, newest first. */
   monthly_data: MonthSummary[];
   /** The last three years with logs, oldest first. */

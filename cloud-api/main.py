@@ -10,6 +10,7 @@ from routes import pricing_strategies
 from routes import analysis as analysis_routes
 from day_ahead import run_daily_retrieval
 from onboarding import run_offboarding
+from sunshine import run_sunshine_retrieval
 
 def run_flyway():
     """Run Flyway migrations before starting the app."""
@@ -25,16 +26,22 @@ run_flyway()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Runs the daily retrieval of the day-ahead prices while the API runs. DAY_AHEAD_RETRIEVAL=0 turns it off."""
+    """Runs the daily retrieval of the day-ahead prices while the API runs. DAY_AHEAD_RETRIEVAL=0 turns it off.
+    The sunshine forecast for the sunshine profile is kept up to date the same way. SUNSHINE_RETRIEVAL=0 turns that off."""
     retrieval = None
     if os.environ.get("DAY_AHEAD_RETRIEVAL", "1") != "0":
         retrieval = asyncio.create_task(run_daily_retrieval())
+    sunshine_retrieval = None
+    if os.environ.get("SUNSHINE_RETRIEVAL", "1") != "0":
+        sunshine_retrieval = asyncio.create_task(run_sunshine_retrieval())
     # Cards that a resident added but did not use within 10 minutes are offboarded.
     offboarding = asyncio.create_task(run_offboarding())
     yield
     offboarding.cancel()
     if retrieval is not None:
         retrieval.cancel()
+    if sunshine_retrieval is not None:
+        sunshine_retrieval.cancel()
 
 app = FastAPI(lifespan=lifespan)
 app.include_router(residents.router)

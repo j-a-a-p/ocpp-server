@@ -1,14 +1,31 @@
 from fastapi import APIRouter, HTTPException, Depends
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from typing import List
 from dependencies import get_db_dependency, require_manager
-from models import PowerLog, Resident
+from models import ChargeTransactionProfile, PowerLog, Resident
 from power_log_analytics import calculate_analytics
-from schemas import PowerLogAnalyticsResponse, PowerLogResponse
+from schemas import PowerLogAnalyticsResponse, PowerLogWithProfileResponse
 
 router = APIRouter(prefix="/power-logs", tags=["power-logs"])
 
-@router.get("/", response_model=List[PowerLogResponse])
+
+def _starting_profiles(db: Session, transaction_ids: set[int]) -> dict[int, str]:
+    """The name of the profile each of these charges started on: the first profile recorded for it."""
+    starting: dict[int, str] = {}
+    if not transaction_ids:
+        return starting
+    rows = (
+        db.query(ChargeTransactionProfile)
+        .options(joinedload(ChargeTransactionProfile.profile))
+        .filter(ChargeTransactionProfile.charge_transaction_id.in_(transaction_ids))
+        .order_by(ChargeTransactionProfile.id)
+        .all()
+    )
+    for row in rows:
+        starting.setdefault(row.charge_transaction_id, row.name)
+    return starting
+
+@router.get("/", response_model=List[PowerLogWithProfileResponse])
 def get_power_logs(
     skip: int = 0,
     limit: int = 1000,
@@ -16,7 +33,7 @@ def get_power_logs(
     _: Resident = Depends(require_manager)
 ):
     """
-    Get PowerLog data with pagination.
+    Get PowerLog data with pagination. Each log has the profile its charge started on (`starting_profile`).
     Requires cookie-based authentication for management access.
     """
     try:
@@ -27,8 +44,14 @@ def get_power_logs(
             .limit(limit)
             .all()
         )
-        
-        return power_logs
+
+        starting_profiles = _starting_profiles(db, {log.charge_transaction_id for log in power_logs})
+        return [
+            PowerLogWithProfileResponse.model_validate(log).model_copy(
+                update={"starting_profile": starting_profiles.get(log.charge_transaction_id)}
+            )
+            for log in power_logs
+        ]
         
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error retrieving PowerLog data: {str(e)}")

@@ -3,6 +3,7 @@ import { App, Card, Col, Empty, Flex, Row, Spin, Statistic, theme, Typography } 
 import { Column } from "@ant-design/charts";
 import { getPowerLogAnalytics, PowerLogAnalytics } from "./services/powerLogService";
 import { ThunderboltOutlined, ClockCircleOutlined, FireOutlined, DashboardOutlined } from "@ant-design/icons";
+import ProfileEnergyPie from "./components/ProfileEnergyPie";
 import StatTile from "./components/StatTile";
 import { useThemeMode } from "./theme/themeContext";
 import { formatKwh, formatNumber } from "./utils/format";
@@ -91,6 +92,10 @@ const PowerLogs: React.FC = () => {
           />
         </Col>
       </Row>
+
+      <Card title={`Energy per charging profile (${new Date().getFullYear()})`}>
+        <ProfileEnergyPie energy={analytics.current_year_kwh_by_profile ?? []} />
+      </Card>
 
       <Card title="Hourly energy distribution (last 3 years)">
         <Column
